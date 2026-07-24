@@ -3,23 +3,66 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Farmer's Hub - Premium Market Dashboard</title>
+    <title>Farmer's Hub - Market Price Dashboard</title>
     <!-- Tailwind CSS -->
     <script src="https://cdn.tailwindcss.com"></script>
     <!-- Chart.js -->
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-    <!-- Google Fonts: Inter & Outfit -->
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@400;600;700;800&display=swap" rel="stylesheet">
+    <!-- Google Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Anek+Tamil:wght@400;500;600;700&family=Fraunces:opsz,wght@9..144,700;9..144,800&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <style>
+        :root {
+            --soil: #3f2f1f;
+            --soil-soft: #7a5a3a;
+            --leaf: #238b45;
+            --leaf-dark: #14532d;
+            --sprout: #d7f5c6;
+            --field: #f4f7e8;
+            --paper: #fffdf7;
+            --line: #d9dec8;
+            --sun: #f2b84b;
+            --tomato: #d45a3d;
+        }
         body { 
-            font-family: 'Inter', sans-serif; 
-            background-color: #f8fafc; 
+            font-family: 'Manrope', 'Anek Tamil', sans-serif; 
+            background:
+                linear-gradient(180deg, rgba(244, 247, 232, 0.98), rgba(255, 253, 247, 0.96)),
+                radial-gradient(circle at 10% 10%, rgba(242, 184, 75, 0.16), transparent 32%),
+                radial-gradient(circle at 90% 0%, rgba(35, 139, 69, 0.15), transparent 30%);
+            color: var(--soil);
         }
         h1, h2, h3, .brand-font {
-            font-family: 'Outfit', sans-serif;
+            font-family: 'Fraunces', 'Anek Tamil', serif;
         }
         .vayal-gradient {
-            background: linear-gradient(135deg, #059669 0%, #10b981 100%);
+            background: linear-gradient(135deg, var(--leaf-dark) 0%, var(--leaf) 58%, #73a942 100%);
+        }
+        .field-shell {
+            background:
+                linear-gradient(135deg, rgba(255, 253, 247, 0.96), rgba(244, 247, 232, 0.94)),
+                repeating-linear-gradient(90deg, rgba(63, 47, 31, 0.035) 0 1px, transparent 1px 42px);
+        }
+        .glass-panel {
+            background: rgba(255, 253, 247, 0.88);
+            border: 1px solid rgba(122, 90, 58, 0.18);
+            box-shadow: 0 18px 45px -32px rgba(63, 47, 31, 0.55);
+        }
+        .field-input {
+            background: #fffef9;
+            border: 1px solid var(--line);
+            color: var(--soil);
+            min-height: 46px;
+        }
+        .field-input:focus {
+            border-color: var(--leaf);
+            box-shadow: 0 0 0 3px rgba(35, 139, 69, 0.14);
+        }
+        .farm-button {
+            background: linear-gradient(135deg, var(--leaf-dark), var(--leaf));
+            box-shadow: 0 14px 26px -18px rgba(20, 83, 45, 0.9);
+        }
+        .farm-button:hover {
+            filter: brightness(1.05);
         }
         .live-dot { 
             width: 8px; 
@@ -28,7 +71,7 @@
             display: inline-block; 
         }
         .live-dot.active {
-            background: #10b981; 
+            background: #2fbf64; 
             animation: pulse 1.5s infinite; 
         }
         .live-dot.offline {
@@ -39,18 +82,19 @@
             50% { opacity: 0.4; transform: scale(1.2); } 
         }
         .card-hover {
-            transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+            transition: transform 0.22s ease, box-shadow 0.22s ease, border-color 0.22s ease;
         }
         .card-hover:hover {
-            transform: translateY(-4px);
-            box-shadow: 0 12px 20px -8px rgba(0, 0, 0, 0.08), 0 4px 6px -2px rgba(0, 0, 0, 0.04);
+            transform: translateY(-3px);
+            border-color: rgba(35, 139, 69, 0.35);
+            box-shadow: 0 20px 38px -28px rgba(63, 47, 31, 0.55);
         }
         .modal { 
             display: none; 
             position: fixed; 
             inset: 0; 
             z-index: 100; 
-            background-color: rgba(15, 23, 42, 0.6); 
+            background-color: rgba(31, 24, 17, 0.56); 
             align-items: center; 
             justify-content: center; 
             backdrop-filter: blur(4px);
@@ -80,7 +124,7 @@
             gap: 0.75rem; 
             box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -4px rgba(0, 0, 0, 0.1);
             animation: slideIn 0.3s cubic-bezier(0.16, 1, 0.3, 1); 
-            border-left: 4px solid #10b981;
+            border-left: 4px solid var(--sun);
         }
         @keyframes slideIn { 
             from { opacity: 0; transform: translateY(24px) scale(0.95); } 
@@ -88,32 +132,32 @@
         }
     </style>
 </head>
-<body class="text-slate-800 antialiased min-h-screen flex flex-col">
+<body class="antialiased min-h-screen flex flex-col">
 
     <!-- Reconnecting Banner -->
-    <div id="reconnectingBanner" class="hidden w-full bg-amber-500 text-white text-center py-2 px-4 text-sm font-semibold tracking-wide shadow-md transition-all duration-300">
+    <div id="reconnectingBanner" class="hidden w-full bg-[#b7791f] text-white text-center py-2 px-4 text-sm font-semibold tracking-wide shadow-md transition-all duration-300">
         ⚠️ Connection lost. Reconnecting to real-time feed in <span id="reconnectTimer">1</span>s...
     </div>
 
     <!-- Navigation Header -->
-    <nav class="bg-white border-b border-slate-100 py-4 sticky top-0 z-50 shadow-sm">
-        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex justify-between items-center">
+    <nav class="bg-[#fffdf7]/95 backdrop-blur-md border-b border-[#d9dec8] py-3 sticky top-0 z-50 shadow-sm">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex justify-between items-center gap-4">
             <div class="flex items-center gap-3">
-                <div class="vayal-gradient w-10 h-10 flex items-center justify-center rounded-xl text-white font-extrabold text-xl leading-none italic shadow-md shadow-emerald-200">F</div>
+                <div class="vayal-gradient w-11 h-11 flex items-center justify-center rounded-lg text-white font-extrabold text-lg leading-none shadow-md shadow-green-900/10">FH</div>
                 <div>
-                    <h1 class="text-xl font-extrabold tracking-tight text-slate-900 leading-none">FARMER'S<span class="text-emerald-600 font-medium">HUB</span></h1>
-                    <span class="text-[10px] text-slate-400 font-bold uppercase tracking-wider">Agricultural price engine</span>
+                    <h1 class="text-xl font-extrabold tracking-tight text-[#2d2418] leading-none">Farmer's Hub</h1>
+                    <span class="text-[11px] text-[#7a5a3a] font-bold uppercase tracking-wider">Daily mandi price board</span>
                 </div>
             </div>
             
-            <div class="flex items-center gap-4">
+            <div class="flex items-center gap-2 sm:gap-4">
                 <!-- Status Badge -->
-                <div id="connectionBadge" class="flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-600 border border-slate-200 transition-all duration-300">
+                <div id="connectionBadge" class="flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-[#f3efe1] text-[#6c5a43] border border-[#d9dec8] transition-all duration-300">
                     <span id="connectionBadgeDot" class="live-dot offline"></span>
                     <span id="connectionBadgeText">Offline</span>
                 </div>
                 
-                <button id="langToggle" onclick="toggleLanguage()" class="px-4 py-2 border border-slate-200 rounded-lg text-sm font-semibold hover:bg-slate-50 flex items-center gap-2 transition-all duration-200">
+                <button id="langToggle" onclick="toggleLanguage()" class="px-3 sm:px-4 py-2 border border-[#d9dec8] bg-white/70 rounded-lg text-sm font-bold text-[#3f2f1f] hover:bg-[#f3efe1] flex items-center gap-2 transition-all duration-200">
                     🌐 English
                 </button>
             </div>
