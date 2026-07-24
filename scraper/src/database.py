@@ -71,24 +71,52 @@ class Database:
                 if ids_to_delete:
                     logger.info(f"Removing {len(ids_to_delete)} duplicate records for {dup_group['_id']}")
                     await collection.delete_many({"_id": {"$in": ids_to_delete}})
-            
-            # 1. Unique index on {commodity_name, market_name, date_scraped} to prevent duplicates
+
+            # ----------------------------------------------------------------
+            # Drop stale/conflicting index names from older versions so that
+            # create_indexes below never hits IndexOptionsConflict (code 85).
+            # The new canonical names (etl_*) align with database/mongodb.py.
+            # ----------------------------------------------------------------
+            stale_names = [
+                "commodity_name_index",               # was (commodity_name, 1)  → renamed etl_commodity_index
+                "date_scraped_index",                  # was (date_scraped, 1)    → now -1, renamed etl_date_index
+                "date_commodity_market_lookup_index",  # superseded by etl_market_lookup_index
+                "unique_crop_price_index",             # 3-field version replaced by 4-field etl_unique_crop_price_index
+            ]
+            existing_indexes = await collection.index_information()
+            for name in stale_names:
+                if name in existing_indexes:
+                    try:
+                        await collection.drop_index(name)
+                        logger.info(f"Dropped stale index '{name}' to avoid name/options conflict.")
+                    except Exception as drop_err:
+                        logger.warning(f"Could not drop stale index '{name}': {drop_err}")
+
+            # ----------------------------------------------------------------
+            # Re-create indexes using the same canonical names as the ETL
+            # repository (scraper/src/database/mongodb.py) so both code paths
+            # share one consistent set of indexes in MongoDB.
+            # ----------------------------------------------------------------
+
+            # 1. 4-field unique index (includes district — matches ETL schema)
             unique_index = IndexModel(
-                [("commodity_name", 1), ("market_name", 1), ("date_scraped", 1)],
+                [("commodity_name", 1), ("district", 1), ("market_name", 1), ("date_scraped", 1)],
                 unique=True,
-                name="unique_crop_price_index"
+                name="etl_unique_crop_price_index"
             )
-            
-            # 2. Individual indexes for fast query resolution as specified in Quality Gates
-            commodity_index = IndexModel([("commodity_name", 1)], name="commodity_name_index")
-            date_index = IndexModel([("date_scraped", 1)], name="date_scraped_index")
-            
-            # 3. Compound index for fast lookup of today's records
+
+            # 2. Single-field commodity index
+            commodity_index = IndexModel([("commodity_name", 1)], name="etl_commodity_index")
+
+            # 3. Date index — descending to match ETL (latest first queries)
+            date_index = IndexModel([("date_scraped", -1)], name="etl_date_index")
+
+            # 4. Compound market lookup index
             lookup_index = IndexModel(
-                [("date_scraped", 1), ("commodity_name", 1), ("market_name", 1)],
-                name="date_commodity_market_lookup_index"
+                [("district", 1), ("market_name", 1)],
+                name="etl_market_lookup_index"
             )
-            
+
             # Create all indexes safely
             await collection.create_indexes([unique_index, commodity_index, date_index, lookup_index])
             logger.info("MongoDB indexes successfully created/verified.")
