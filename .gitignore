@@ -73,3 +73,6 @@ vayal_dump.html
 *.html.bak
 random.txt
 
+
+scraper/logs/
+scraper/outputs/
