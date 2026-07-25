@@ -98,11 +98,31 @@
             align-items: center; 
             justify-content: center; 
             backdrop-filter: blur(4px);
+            opacity: 0;
+            transition: opacity 0.3s ease;
         }
         .modal.active { 
             display: flex; 
+            opacity: 1;
         }
-        /* Toast Alert Container */
+        .modal-content {
+            transform: scale(0.95);
+            opacity: 0;
+            transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+        }
+        .modal.active .modal-content {
+            transform: scale(1);
+            opacity: 1;
+        }
+        .district-chip {
+            transition: all 0.2s ease;
+        }
+        .district-chip:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 4px 12px rgba(16, 185, 129, 0.15);
+            border-color: #10b981;
+            background-color: #f0fdf4;
+        }
         #toast-container { 
             position: fixed; 
             bottom: 1.5rem; 
@@ -133,7 +153,6 @@
     </style>
 </head>
 <body class="antialiased min-h-screen flex flex-col">
-
     <!-- Reconnecting Banner -->
     <div id="reconnectingBanner" class="hidden w-full bg-[#b7791f] text-white text-center py-2 px-4 text-sm font-semibold tracking-wide shadow-md transition-all duration-300">
         ⚠️ Connection lost. Reconnecting to real-time feed in <span id="reconnectTimer">1</span>s...
@@ -177,9 +196,9 @@
                 </p>
             </div>
             
-            <!-- Quick stats -->
-            <div class="bg-emerald-50 border border-emerald-100 p-4 rounded-xl flex items-center gap-4 min-w-[200px]">
-                <div class="bg-emerald-500 text-white p-3 rounded-lg text-2xl leading-none">📊</div>
+            <!-- Quick stats (Interactive) -->
+            <div onclick="openDatabaseStatusModal()" class="bg-emerald-50 border border-emerald-100 p-4 rounded-xl flex items-center gap-4 min-w-[200px] cursor-pointer hover:shadow-md hover:border-emerald-300 transition-all duration-200 group">
+                <div class="bg-emerald-500 text-white p-3 rounded-lg text-2xl leading-none group-hover:scale-105 transition-transform">📊</div>
                 <div>
                     <span class="text-xs text-emerald-700 font-bold uppercase tracking-wider" id="statLabel">Database Status</span>
                     <p class="text-slate-900 font-bold text-lg leading-none mt-1" id="scrapedTodayCount">Loading data...</p>
@@ -299,6 +318,54 @@
             <!-- Canvas for Chart.js -->
             <div class="w-full h-[320px] relative">
                 <canvas id="historyChart"></canvas>
+            </div>
+        </div>
+    </div>
+
+    <!-- Database Status Modal -->
+    <div id="databaseStatusModal" class="modal" onclick="if(event.target===this) closeDatabaseStatusModal()">
+        <div class="modal-content bg-white rounded-2xl p-6 sm:p-8 w-full max-w-3xl mx-4 relative shadow-2xl border border-slate-100 max-h-[90vh] flex flex-col">
+            <button onclick="closeDatabaseStatusModal()" class="absolute top-4 right-4 text-slate-400 hover:text-rose-500 text-3xl font-bold transition-colors leading-none">&times;</button>
+            
+            <h3 class="text-xl sm:text-2xl font-extrabold text-slate-950 mb-1">Scraped Districts</h3>
+            <p class="text-sm text-slate-500 font-medium mb-6">The following districts currently have data available in the database.</p>
+            
+            <!-- Metadata Bar -->
+            <div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
+                <div class="bg-slate-50 border border-slate-100 p-3 rounded-xl">
+                    <span class="text-[10px] text-slate-400 font-bold uppercase tracking-wider">Total Scraped</span>
+                    <p class="text-slate-800 font-extrabold text-lg" id="modalTotalDistricts">-</p>
+                </div>
+                <div class="bg-slate-50 border border-slate-100 p-3 rounded-xl">
+                    <span class="text-[10px] text-slate-400 font-bold uppercase tracking-wider">Total Records</span>
+                    <p class="text-slate-800 font-extrabold text-lg" id="modalTotalRecords">-</p>
+                </div>
+                <div class="bg-slate-50 border border-slate-100 p-3 rounded-xl">
+                    <span class="text-[10px] text-slate-400 font-bold uppercase tracking-wider">Status</span>
+                    <p class="text-emerald-600 font-extrabold text-lg flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span> <span id="modalLiveStatus">Live</span></p>
+                </div>
+                <div class="bg-slate-50 border border-slate-100 p-3 rounded-xl">
+                    <span class="text-[10px] text-slate-400 font-bold uppercase tracking-wider">Last Sync</span>
+                    <p class="text-slate-800 font-bold text-sm mt-0.5 leading-tight" id="modalLastSync">-</p>
+                </div>
+            </div>
+
+            <!-- Search Filter -->
+            <div class="relative mb-6">
+                <span class="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-400">🔍</span>
+                <input type="text" id="districtSearchInput" onkeyup="filterDistricts()" placeholder="Search districts..." class="w-full pl-10 pr-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500 font-medium text-slate-700">
+            </div>
+
+            <!-- District Chips Container -->
+            <div id="districtChipsContainer" class="flex flex-wrap gap-3 overflow-y-auto min-h-[100px] p-1">
+                <!-- Chips dynamically added here -->
+            </div>
+            
+            <!-- Empty State -->
+            <div id="districtEmptyState" class="hidden flex-col items-center justify-center py-8 text-slate-400">
+                <span class="text-5xl mb-3 opacity-60">🏜️</span>
+                <p class="font-semibold text-slate-600 text-lg">No districts have been scraped yet.</p>
+                <p class="text-sm">Run <strong>Sync Latest</strong> or the background scraper to populate the database.</p>
             </div>
         </div>
     </div>
@@ -985,10 +1052,96 @@
             }, 6000);
         }
 
+        // --- DATABASE STATUS MODAL & STATS ---
+        let allScrapedDistricts = [];
+
+        async function fetchDatabaseStats() {
+            try {
+                const res = await fetch(`${API_BASE}/districts/stats`, { cache: 'no-store' });
+                if (res.ok) {
+                    const data = await res.json();
+                    
+                    // Update Quick Stats Card
+                    document.getElementById('scrapedTodayCount').textContent = `${data.count} Districts Scraped`;
+                    
+                    // Update Modal Stats
+                    document.getElementById('modalTotalDistricts').textContent = data.count || 0;
+                    document.getElementById('modalTotalRecords').textContent = data.total_records || 0;
+                    document.getElementById('modalLiveStatus').textContent = data.status || 'Offline';
+                    
+                    if (data.last_updated) {
+                        const timeSpan = getRelativeTimeSpan(data.last_updated);
+                        document.getElementById('modalLastSync').textContent = timeSpan.text.replace('Last updated: ', '');
+                    } else {
+                        document.getElementById('modalLastSync').textContent = 'Never';
+                    }
+
+                    allScrapedDistricts = data.districts || [];
+                }
+            } catch (err) {
+                console.error("Failed to fetch database stats:", err);
+            }
+        }
+
+        function openDatabaseStatusModal() {
+            const modal = document.getElementById('databaseStatusModal');
+            modal.classList.add('active');
+            
+            // Render chips
+            renderDistrictChips(allScrapedDistricts);
+            document.getElementById('districtSearchInput').value = '';
+        }
+
+        function closeDatabaseStatusModal() {
+            document.getElementById('databaseStatusModal').classList.remove('active');
+        }
+
+        function renderDistrictChips(districts) {
+            const container = document.getElementById('districtChipsContainer');
+            const emptyState = document.getElementById('districtEmptyState');
+            
+            container.innerHTML = '';
+            
+            if (!districts || districts.length === 0) {
+                container.classList.add('hidden');
+                emptyState.classList.remove('hidden');
+                emptyState.classList.add('flex');
+                return;
+            }
+            
+            container.classList.remove('hidden');
+            emptyState.classList.add('hidden');
+            emptyState.classList.remove('flex');
+            
+            districts.forEach(d => {
+                const chip = document.createElement('div');
+                chip.className = 'district-chip flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-200 rounded-full shadow-sm text-sm font-bold text-slate-700 cursor-default';
+                chip.innerHTML = `<span class="text-emerald-500 font-extrabold text-lg leading-none">✓</span> ${d}`;
+                container.appendChild(chip);
+            });
+        }
+
+        function filterDistricts() {
+            const query = document.getElementById('districtSearchInput').value.toLowerCase();
+            const filtered = allScrapedDistricts.filter(d => d.toLowerCase().includes(query));
+            renderDistrictChips(filtered);
+        }
+
+        // Close modals on ESC
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                closeModal(); // History chart modal
+                closeDatabaseStatusModal();
+            }
+        });
+
         // --- INITIALIZATION GATE ---
         window.addEventListener('DOMContentLoaded', () => {
             // 1. Trigger cache-busted REST loading immediately on page load
             loadLatestPrices();
+            
+            // 2. Fetch database stats for the interactive card
+            fetchDatabaseStats();
             
             // 2. Load district search filters and categories
             const today = new Date().toISOString().split('T')[0];
