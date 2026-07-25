@@ -501,33 +501,33 @@
 
         async function populateFilters(dateStr) {
             const districtInput = document.getElementById('districtInput');
+            const prevSelected = districtInput.value;
             districtInput.innerHTML = '<option value="">All Districts</option>';
             
             try {
-                // Fetch districts available for today/selected date
-                const url = dateStr ? `${API_BASE}/districts/today?date=${dateStr}` : `${API_BASE}/districts/today`;
-                const res = await fetch(url, { cache: 'no-store' });
-                const data = await res.json();
-                
-                if (data.status === 'success' && data.data.length > 0) {
-                    data.data.forEach(d => {
+                // Always load ALL historical districts so the dropdown is complete
+                const [allRes, todayRes] = await Promise.all([
+                    fetch(`${API_BASE}/districts`, { cache: 'no-store' }),
+                    fetch(`${API_BASE}/districts/today`, { cache: 'no-store' })
+                ]);
+
+                // Populate dropdown with every known district
+                const allData = await allRes.json();
+                if (allData.status === 'success' && allData.data.length > 0) {
+                    allData.data.sort().forEach(d => {
                         const opt = document.createElement('option');
                         opt.value = d; opt.textContent = d;
+                        if (d === prevSelected) opt.selected = true;
                         districtInput.appendChild(opt);
                     });
-                    document.getElementById('scrapedTodayCount').textContent = `${data.count} Districts Scraped`;
+                }
+
+                // Update the "Districts Scraped" badge independently
+                const todayData = await todayRes.json();
+                if (todayData.status === 'success' && todayData.data.length > 0) {
+                    document.getElementById('scrapedTodayCount').textContent = `${todayData.count} Districts Scraped`;
                 } else {
-                    // Fallback to all historical districts
-                    const fallback = await fetch(`${API_BASE}/districts`, { cache: 'no-store' });
-                    const fData = await fallback.json();
-                    if (fData.status === 'success') {
-                        fData.data.sort().forEach(d => {
-                            const opt = document.createElement('option');
-                            opt.value = d; opt.textContent = d;
-                            districtInput.appendChild(opt);
-                        });
-                    }
-                    document.getElementById('scrapedTodayCount').textContent = "No runs today";
+                    document.getElementById('scrapedTodayCount').textContent = `${allData.data ? allData.data.length : 0} Districts Available`;
                 }
             } catch (err) {
                 console.error("Filter loading error:", err);
