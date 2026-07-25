@@ -153,13 +153,43 @@ async def get_districts(request: Request):
         db = request.app.mongodb
         collection = db["market_prices"]
         districts = await collection.distinct("district")
-        if not districts:
-            districts = await collection.distinct("market_name")
-        districts = [d for d in districts if d]
-        return {"status": "success", "data": sorted(districts)}
+        markets = await collection.distinct("market_name", {"$or": [{"district": None}, {"district": ""}]})
+        
+        combined = set([d for d in districts if d] + [m for m in markets if m])
+        return {"status": "success", "data": sorted(list(combined))}
     except Exception as e:
         logger.error(f"Error fetching districts: {e}")
         return {"status": "error", "data": []}
+
+@api_router.get("/districts/stats")
+async def get_districts_stats(request: Request):
+    """
+    Returns rich statistics about database coverage for the dashboard status card.
+    """
+    try:
+        db = request.app.mongodb
+        collection = db["market_prices"]
+        
+        total_records = await collection.count_documents({})
+        districts = await collection.distinct("district")
+        markets = await collection.distinct("market_name", {"$or": [{"district": None}, {"district": ""}]})
+        
+        # Combine distinct districts and orphaned market names
+        combined = set([d for d in districts if d] + [m for m in markets if m])
+        
+        latest_doc = await collection.find_one({}, sort=[("scraped_at", -1)])
+        last_updated = latest_doc["scraped_at"].isoformat() if latest_doc and "scraped_at" in latest_doc else None
+        
+        return {
+            "status": "Live" if total_records > 0 else "Empty",
+            "count": len(combined),
+            "districts": sorted(list(combined)),
+            "total_records": total_records,
+            "last_updated": last_updated
+        }
+    except Exception as e:
+        logger.error(f"Error fetching district stats: {e}")
+        return {"count": 0, "districts": [], "status": "Error"}
 
 @api_router.get("/districts/today")
 async def get_districts_today(request: Request, date: str = None):
@@ -173,13 +203,15 @@ async def get_districts_today(request: Request, date: str = None):
         db = request.app.mongodb
         collection = db["market_prices"]
         districts = await collection.distinct("district", {"date_scraped": date})
-        districts = [d for d in districts if d]
+        markets = await collection.distinct("market_name", {"date_scraped": date, "$or": [{"district": None}, {"district": ""}]})
+        
+        combined = set([d for d in districts if d] + [m for m in markets if m])
                     
         return {
             "status": "success", 
             "date": date,
-            "count": len(districts),
-            "data": sorted(districts)
+            "count": len(combined),
+            "data": sorted(list(combined))
         }
     except Exception as e:
         logger.error(f"Error fetching today's districts: {e}")
@@ -237,7 +269,10 @@ async def get_cities(request: Request, district: str = None):
         collection = db["market_prices"]
         query = {}
         if district:
-            query["district"] = {"$regex": district, "$options": "i"}
+            query["$or"] = [
+                {"district": {"$regex": district, "$options": "i"}},
+                {"market_name": {"$regex": district, "$options": "i"}}
+            ]
         cities = await collection.distinct("market_name", query)
         if not cities:
             raise HTTPException(status_code=404, detail="No markets/cities found.")
@@ -257,7 +292,10 @@ async def get_markets(request: Request, district: str = None):
         collection = db["market_prices"]
         query = {}
         if district:
-            query["district"] = {"$regex": district, "$options": "i"}
+            query["$or"] = [
+                {"district": {"$regex": district, "$options": "i"}},
+                {"market_name": {"$regex": district, "$options": "i"}}
+            ]
         markets = await collection.distinct("market_name", query)
         markets = [m for m in markets if m]
         return {"status": "success", "data": sorted(markets)}
