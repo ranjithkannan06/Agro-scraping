@@ -2,9 +2,11 @@
 
 from datetime import datetime
 import logging
+import os
 from typing import Iterable
 
 import aiohttp
+from aiohttp import ClientTimeout
 
 from models.commodity import CommodityRecord
 
@@ -21,10 +23,16 @@ class BackendNotifier:
         if not payload["items"]:
             return
 
-        async with aiohttp.ClientSession() as session:
+        _secret = os.environ.get("INTERNAL_API_SECRET", "")
+        _headers = {"X-Internal-Token": _secret} if _secret else {}
+        async with aiohttp.ClientSession(timeout=ClientTimeout(total=10)) as session:
             for path in ("/api/internal/notify", "/api/internal/broadcast"):
                 try:
-                    async with session.post(f"{self.backend_url}{path}", json=payload, timeout=10) as response:
+                    async with session.post(
+                        f"{self.backend_url}{path}",
+                        json=payload,
+                        headers=_headers,
+                    ) as response:
                         if response.status >= 400:
                             self.logger.warning("Backend notify hook failed: %s %s", path, response.status)
                 except Exception as exc:

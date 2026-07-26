@@ -13,7 +13,7 @@ except ImportError:
     pass
 
 # Allow Windows event loop compatibility immediately on import
-if sys.platform == 'win32':
+if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -35,19 +35,25 @@ from utils.resource_metrics import ResourceSampler
 from validator.deduplicator import DeduplicationEngine
 from validator.validator import CommodityValidator
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-    handlers=[
-        logging.StreamHandler(sys.stdout),
-        logging.FileHandler("scheduler.log", encoding="utf-8")
-    ]
-)
+# ---------------------------------------------------------------------------
+# Logging — write to both stdout and a file inside the configured log directory
+# NOTE: basicConfig is intentionally NOT used here so we don't stomp on the
+#       root logger.  configure_logging() sets up the named 'harvesthub.scraper'
+#       logger with structured JSON output. The scheduler-level logger is
+#       separate and emits human-readable lines to stdout only.
+# ---------------------------------------------------------------------------
+_stream_handler = logging.StreamHandler(sys.stdout)
+_stream_handler.setFormatter(logging.Formatter("%(asctime)s | %(levelname)s | %(name)s | %(message)s"))
+logging.getLogger("scheduler").setLevel(logging.INFO)
+logging.getLogger("scheduler").addHandler(_stream_handler)
 logger = logging.getLogger("scheduler")
 
 
-async def run_pipeline(force=False):
+# ---------------------------------------------------------------------------
+# Core ETL pipeline
+# ---------------------------------------------------------------------------
+async def run_pipeline(force: bool = False) -> dict:
+    """Execute the full ETL pipeline once and return a summary dict."""
     settings = PipelineSettings.from_env()
     pipeline_logger = configure_logging(settings.log_root)
     resources = ResourceSampler()
@@ -121,28 +127,17 @@ async def run_pipeline(force=False):
 
         await BackendNotifier(settings.backend_internal_url, pipeline_logger).publish(new_records)
 
-        pipeline_logger.info(
-            "Pipeline finished",
-            extra={
-                "extra_data": {
-                    "raw": len(raw_records),
-                    "valid": len(valid_raw),
-                    "transformed": len(transformed),
-                    "new": len(new_records),
-                    "loaded": loaded_count,
-                    "sheets": sheets_result,
-                    "duration_seconds": round(time.perf_counter() - start_time, 2),
-                    **resources.delta(),
-                }
-            },
-        )
-        return {
+        summary = {
             "raw": len(raw_records),
             "valid": len(valid_raw),
             "new": len(new_records),
             "loaded": loaded_count,
             "sheets": sheets_result,
+            "duration_seconds": round(time.perf_counter() - start_time, 2),
         }
+        pipeline_logger.info("Pipeline finished", extra={"extra_data": {**summary, **resources.delta()}})
+        return summary
+
     except Exception:
         error_count += 1
         pipeline_logger.exception("Pipeline failed")
@@ -151,43 +146,85 @@ async def run_pipeline(force=False):
         await repository.close()
 
 
-async def scheduled_job(force=False):
-    logger.info("=============================================================")
-    logger.info("Starting scheduled scraping and synchronization job...")
-    logger.info("=============================================================")
+# ---------------------------------------------------------------------------
+# Scheduler wrapper — used when running as a long-lived Docker service
+# ---------------------------------------------------------------------------
+async def scheduled_job(force: bool = False) -> None:
+    logger.info("=" * 65)
+    logger.info("Starting scheduled scraping job ...")
+    logger.info("=" * 65)
     try:
-        # Run the full ETL pipeline: collect -> validate -> transform -> dedupe -> analyze -> load/export.
-        await run_pipeline(force=force)
-        logger.info("Scheduled job execution completed successfully.")
-    except Exception as e:
-        logger.error(f"Error executing scheduled scraper job: {e}")
+        summary = await run_pipeline(force=force)
+        logger.info("Scheduled job completed successfully. Summary: %s", summary)
+    except Exception as exc:
+        logger.error("Scheduled job failed: %s", exc)
 
-async def main(force=False):
-    logger.info("Starting Farmer's Hub Scraper Scheduler Service...")
+
+async def main_scheduler(force: bool = False) -> None:
+    """
+    Long-lived scheduler mode (used when running in Docker).
+
+    Runs exactly TWICE per day:
+      - 09:30 IST  (04:00 UTC)
+      - 14:30 IST  (09:00 UTC)
+
+    A concurrency lock (asyncio.Lock) prevents a second run from starting
+    if the previous run is still in progress.
+    """
+    logger.info("HarvestHub Scraper — starting scheduler service (2×/day mode)")
+    lock = asyncio.Lock()
+
+    async def _safe_job(force: bool = False) -> None:
+        if lock.locked():
+            logger.warning("Previous scraping run is still in progress. Skipping this trigger.")
+            return
+        async with lock:
+            await scheduled_job(force=force)
+
     scheduler = AsyncIOScheduler()
-    
-    # Add job to run every 30 minutes daily between 9 AM and 12 PM
-    scheduler.add_job(scheduled_job, 'cron', hour='9-12', minute='*/30')
+    # Run at 04:00 UTC (09:30 IST) and 09:00 UTC (14:30 IST)
+    scheduler.add_job(_safe_job, "cron", hour=4, minute=0, id="morning_run")
+    scheduler.add_job(_safe_job, "cron", hour=9, minute=0, id="afternoon_run")
     scheduler.start()
-    logger.info("Scraper scheduler initialized successfully. Set to run daily between 9 AM and 12 PM (every 30 mins).")
-    
-    # Run immediately on startup to seed the database and spreadsheet
-    await scheduled_job(force=force)
-    
-    # Keep the script running asynchronously
-    while True:
-        await asyncio.sleep(3600)
+    logger.info("Scheduler started. Jobs: 04:00 UTC and 09:00 UTC daily.")
 
-if __name__ == "__main__":
+    # Run immediately on startup to seed the database (pass through force flag)
+    await _safe_job(force=force)
+
+    # Keep the event loop alive.  Use a long-sleeping task rather than a
+    # bare `while True` so KeyboardInterrupt / SystemExit can propagate cleanly.
     try:
-        import argparse
-        parser = argparse.ArgumentParser(description="HarvestHub Scraper Scheduler")
-        parser.add_argument("--force", action="store_true", help="Force scrape all records, bypassing dedup")
-        args = parser.parse_args()
-        
-        # Allow Windows event loop compatibility
-        if sys.platform == 'win32':
-            asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
-        asyncio.run(main(force=args.force))
+        while True:
+            await asyncio.sleep(3600)
+    except (asyncio.CancelledError, KeyboardInterrupt):
+        scheduler.shutdown(wait=False)
+        logger.info("Scheduler shut down cleanly.")
+
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="HarvestHub Scraper")
+    parser.add_argument("--force", action="store_true", help="Force scrape all records, bypassing dedup")
+    parser.add_argument(
+        "--once",
+        action="store_true",
+        help="Run the pipeline exactly once and exit (used by GitHub Actions)",
+    )
+    args = parser.parse_args()
+
+    if sys.platform == "win32":
+        asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
+
+    try:
+        if args.once:
+            # GitHub Actions / one-shot mode: run once and exit with code 0 or 1
+            asyncio.run(run_pipeline(force=args.force))
+        else:
+            # Docker / long-lived scheduler mode
+            asyncio.run(main_scheduler(force=args.force))
     except (KeyboardInterrupt, SystemExit):
-        logger.info("Scraper Scheduler Service stopped cleanly.")
+        logger.info("Scraper service stopped cleanly.")

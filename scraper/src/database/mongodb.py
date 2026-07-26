@@ -34,23 +34,49 @@ class MongoPriceRepository(PriceRepository):
         await self.collection.create_indexes(indexes)
 
     async def existing_keys(self, records: Iterable[CommodityRecord]) -> Set[RecordKey]:
-        keys = {record.key for record in records}
-        if not keys:
+        """Return the subset of record keys already present in MongoDB.
+
+        Uses a single aggregated $or / $in query instead of N individual
+        find_one calls, reducing 500 records from 500 round-trips to 1.
+        """
+        record_list = list(records)
+        if not record_list:
             return set()
 
+        keys = {r.key for r in record_list}
+
+        # Build one compound $or query covering all (commodity, district, market, date) tuples.
+        or_clauses = [
+            {
+                "commodity_name": commodity,
+                "district": district,
+                "market_name": market,
+                "date_scraped": date,
+            }
+            for commodity, district, market, date in keys
+        ]
+
+        cursor = self.collection.find(
+            {"$or": or_clauses},
+            {
+                "_id": 0,
+                "commodity_name": 1,
+                "district": 1,
+                "market_name": 1,
+                "date_scraped": 1,
+            },
+        )
+
         existing: Set[RecordKey] = set()
-        for commodity, district, market, date in keys:
-            doc = await self.collection.find_one(
-                {
-                    "commodity_name": commodity,
-                    "district": district,
-                    "market_name": market,
-                    "date_scraped": date,
-                },
-                {"_id": 0, "commodity_name": 1, "district": 1, "market_name": 1, "date_scraped": 1},
+        async for doc in cursor:
+            existing.add(
+                (
+                    doc["commodity_name"],
+                    doc["district"],
+                    doc["market_name"],
+                    doc["date_scraped"],
+                )
             )
-            if doc:
-                existing.add((commodity, district, market, date))
         return existing
 
     async def bulk_upsert(self, records: Iterable[CommodityRecord], retries: int = 3) -> int:
