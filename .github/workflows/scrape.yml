@@ -1,24 +1,32 @@
-﻿name: Farmers Hub Daily Scraper
+name: HarvestHub Daily Scraper
 
 on:
   schedule:
-    - cron: '30 4 * * *'
-    - cron: '0  5 * * *'
-    - cron: '30 5 * * *'
-    - cron: '0  6 * * *'
+    # Run exactly TWICE per day (UTC times):
+    #   04:00 UTC  →  09:30 IST  (morning market opening)
+    #   09:00 UTC  →  14:30 IST  (afternoon market update)
+    - cron: '0 4 * * *'
+    - cron: '0 9 * * *'
 
   workflow_dispatch:
     inputs:
       force:
-        description: Force re-scrape all records
+        description: 'Force re-scrape all records (bypasses deduplication)'
         required: false
         default: 'false'
+
+# Prevent two runs from executing at the same time.
+# If a new run is triggered while one is still active,
+# the in-progress run finishes and the new one is queued (cancel-in-progress: false).
+concurrency:
+  group: harvesthub-scraper
+  cancel-in-progress: false
 
 jobs:
   scrape:
     name: Run ETL Pipeline
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 55   # Playwright scraping can take 30–45 min; give headroom
 
     steps:
       - name: Checkout repository
@@ -29,13 +37,14 @@ jobs:
         with:
           python-version: '3.11'
           cache: 'pip'
+          cache-dependency-path: scraper/requirements.txt
 
       - name: Install Python dependencies
         run: |
           pip install --upgrade pip
           pip install -r scraper/requirements.txt
 
-      - name: Install Playwright and Chromium
+      - name: Install Playwright Chromium browser
         run: |
           playwright install chromium
           playwright install-deps chromium
@@ -43,7 +52,7 @@ jobs:
       - name: Write Google service account credentials
         run: echo '${{ secrets.GOOGLE_CREDENTIALS_JSON }}' > firebase-service-account.json
 
-      - name: Run scraper ETL pipeline
+      - name: Run scraper ETL pipeline (once and exit)
         env:
           MONGODB_URL: ${{ secrets.MONGODB_URL }}
           DATABASE_NAME: harvesthub
@@ -51,6 +60,11 @@ jobs:
           GOOGLE_CREDENTIALS_FILE: firebase-service-account.json
           SCRAPER_SOURCE_URL: https://vayalagro.com/market-price
           SCRAPER_CONCURRENT_TABS: '6'
+          # Internal token for backend notification hooks.
+          # Must match INTERNAL_API_SECRET set on the backend deployment.
+          INTERNAL_API_SECRET: ${{ secrets.INTERNAL_API_SECRET }}
+          # Point to the deployed backend (Northflank or elsewhere), NOT Docker hostname
+          BACKEND_INTERNAL_URL: ${{ secrets.BACKEND_URL }}
         run: |
           cd scraper/src
           python -c "
