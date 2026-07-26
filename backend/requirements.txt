@@ -1,12 +1,29 @@
+# ──────────────────────────────────────────────────────────────────
+#  HarvestHub Backend — Python Dependencies
+#  Python 3.11+ | FastAPI + Motor (async MongoDB) + Firebase Admin
+# ──────────────────────────────────────────────────────────────────
+
+# Core web framework
 fastapi>=0.110.0
 uvicorn[standard]>=0.29.0
+
+# Async MongoDB driver
 motor>=3.6.0
 pymongo>=4.9.0
+
+# Pydantic settings (reads .env / environment variables)
 pydantic>=2.6.4
 pydantic-settings>=2.2.1
-PyJWT>=2.8.0
-python-multipart>=0.0.9
+
+# Firebase Admin — push notifications
 firebase-admin>=6.5.0
-passlib[bcrypt]>=1.7.4
-python-socketio>=5.11.0
+
+# Google Sheets (used in backend/src/core/sheets.py)
+gspread>=6.0.0
+google-auth>=2.28.0
+
+# WebSocket support (bundled with uvicorn[standard]; listed explicitly for clarity)
 websockets>=12.0
+
+# HTTP multipart (for any form uploads)
+python-multipart>=0.0.9

@@ -32,7 +32,7 @@ def get_google_sheet_data():
             os.path.abspath(cred_file) if os.path.isabs(cred_file) else None,
             os.path.abspath(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(__file__)))), cred_file)),
             os.path.abspath(cred_file),
-            'd:\\agri\\athanur-agro\\firebase-service-account.json'
+            '/app/firebase-service-account.json'
         ]
         
         credentials_path = None
