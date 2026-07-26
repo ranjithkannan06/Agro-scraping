@@ -21,18 +21,7 @@ except ImportError:
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-    handlers=[
-        logging.StreamHandler(sys.stdout),
-        logging.FileHandler("scraper.log", encoding="utf-8"),
-    ],
-)
 logger = logging.getLogger("vayal_scraper")
-
-sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
-sys.path.append(os.path.join(os.path.dirname(__file__), "../.."))
 
 from config.constants import VAYAL_CATEGORIES, VAYAL_USER_AGENTS
 from parser.extractor import (
@@ -71,7 +60,7 @@ async def scrape_vayal_flowers(force=False, persist=None, source_url=None, concu
     tab_semaphore = asyncio.Semaphore(max(1, int(concurrent_tabs or 1)))
 
     async with async_playwright() as playwright:
-        browser = await playwright.chromium.launch(headless=False, slow_mo=100)
+        browser = await playwright.chromium.launch(headless=True)
         context = await browser.new_context(
             user_agent=random.choice(VAYAL_USER_AGENTS),
             viewport={"width": 1920, "height": 1080},
