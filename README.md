@@ -66,30 +66,33 @@ harvesthub/
 
 ---
 
-## 🗂️ Data Flow
+## 🏗️ Architecture
 
 ```
-vayalagro.com
-    │
-    ▼
-Playwright Scraper (headless Chromium)
-    │  collect raw records
-    ▼
-ETL Pipeline (scraper/src/main.py)
-    ├── Validate (validator/)
-    ├── Transform (transformer/)
-    ├── Deduplicate (validator/deduplicator.py)
-    ├── Export (CSV / JSON / Excel)
-    ├── Load → MongoDB Atlas
-    ├── Sync → Google Sheets
-    └── Notify backend (HTTP POST → /api/internal/notify + /api/internal/broadcast)
-                            │
-                            ▼
-                    FastAPI Backend (backend/)
-                        ├── REST API → Mobile app
-                        ├── WebSocket → Web dashboard (real-time updates)
-                        └── FCM push → Mobile devices
+                    Users
+                      │
+                      ▼
+          Northflank Backend (FastAPI)
+                      │
+          ┌───────────┴────────────┐
+          ▼                        ▼
+     MongoDB Atlas         Firebase Cloud Messaging
+          ▲
+          │
+GitHub Actions (2×/day)
+          │
+          ▼
+ Playwright Scraper
 ```
+
+| Layer | Technology | Role |
+|---|---|---|
+| **Users** | Mobile app (React Native) + Web dashboard | Consume prices via REST API and WebSocket |
+| **Backend** | FastAPI on Northflank | REST API, WebSocket, push notification dispatch |
+| **Database** | MongoDB Atlas | Primary store for all commodity price records |
+| **Push** | Firebase Cloud Messaging | Mobile push notifications on new prices |
+| **Scraper** | Playwright (headless Chromium) | ETL — scrapes vayalagro.com → MongoDB |
+| **Scheduler** | GitHub Actions cron | Triggers scraper at 09:30 IST and 14:30 IST daily |
 
 ---
 
