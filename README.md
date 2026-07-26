@@ -1,7 +1,6 @@
 # 🌾 Farmer's Hub — Agro Price Tracker
 
-> **⚠️ Heads up:** This is a personal learning project, not a product. We built this to understand real-world web scraping, backend pipelines, and dashboarding — not to ship anything to users. If something's broken, that's kind of the point 😄
-
+> **Disclaimer:** This project has been developed exclusively for educational and research purposes to explore web scraping, backend automation, data engineering pipelines, and visualization techniques. It is not intended for commercial or production deployment. The codebase is actively used for experimentation and learning; therefore, functionality, APIs, and features may change without prior notice.
 ---
 
 ## 🎓 What is this?
@@ -42,7 +41,7 @@ Service account JSON from Firebase Console doesn't automatically have Sheets acc
 
 ---
 
-## 🗂️ Project Structure
+## Project Structure
 
 ```
 ├── scraper/
@@ -67,7 +66,7 @@ Service account JSON from Firebase Console doesn't automatically have Sheets acc
 
 ---
 
-## 🚀 Running It Locally
+## Running It Locally
 
 ### Prerequisites
 - Python 3.10+
@@ -109,7 +108,7 @@ docker-compose up --build
 
 ---
 
-## 🔬 Diagnostic Scripts
+## Diagnostic Scripts
 
 We built a bunch of standalone scripts to debug specific parts of the pipeline. Run these when something breaks:
 
@@ -135,12 +134,12 @@ vayalagro.com  →  Playwright scraper  →  MongoDB (primary store)
 
 ---
 
-## ⚠️ Disclaimer
+## Disclaimer
 
 - This project scrapes a public website for **personal educational use only**
 - We do not store or redistribute any proprietary data
 - We have rate limiting in place to avoid hammering the site
-- This is not affiliated with VayalAgro, Athanur Agro, or any farmer organization
+- This is not affiliated with VayalAgro or any farmer organization
 - **Do not use this in production** — it's a study project and will definitely break
 
 ---

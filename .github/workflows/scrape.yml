@@ -1,0 +1,74 @@
+﻿name: Farmers Hub Daily Scraper
+
+on:
+  schedule:
+    - cron: '30 4 * * *'
+    - cron: '0  5 * * *'
+    - cron: '30 5 * * *'
+    - cron: '0  6 * * *'
+
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Force re-scrape all records
+        required: false
+        default: 'false'
+
+jobs:
+  scrape:
+    name: Run ETL Pipeline
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install Python dependencies
+        run: |
+          pip install --upgrade pip
+          pip install -r scraper/requirements.txt
+
+      - name: Install Playwright and Chromium
+        run: |
+          playwright install chromium
+          playwright install-deps chromium
+
+      - name: Write Google service account credentials
+        run: echo '${{ secrets.GOOGLE_CREDENTIALS_JSON }}' > firebase-service-account.json
+
+      - name: Run scraper ETL pipeline
+        env:
+          MONGODB_URL: ${{ secrets.MONGODB_URL }}
+          DATABASE_NAME: harvesthub
+          GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
+          GOOGLE_CREDENTIALS_FILE: firebase-service-account.json
+          SCRAPER_SOURCE_URL: https://vayalagro.com/market-price
+          SCRAPER_CONCURRENT_TABS: '6'
+        run: |
+          cd scraper/src
+          python -c "
+          import asyncio, sys, os
+          sys.path.insert(0, os.getcwd())
+          from main import run_pipeline
+          force = '${{ github.event.inputs.force }}' == 'true'
+          asyncio.run(run_pipeline(force=force))
+          "
+
+      - name: Upload pipeline logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pipeline-logs-${{ github.run_number }}
+          path: scraper/logs/
+          retention-days: 7
+
+      - name: Clean up credentials file
+        if: always()
+        run: rm -f firebase-service-account.json
