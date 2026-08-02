@@ -33,8 +33,7 @@ if "%CHOICE%"=="2" (
     echo [INFO] Waiting 5 seconds for containers to initialize...
     ping 127.0.0.1 -n 6 >nul
     
-    echo [INFO] Loading premium dashboard in your browser...
-    start "" "%PROJECT_ROOT%web_dashboard\index.html"
+    start "" "http://127.0.0.1:8000/dashboard"
     
     echo ========================================================================
     echo ✅ Farmer's Hub is live in Docker. Dashboard opened successfully.
@@ -114,7 +113,7 @@ ping 127.0.0.1 -n 3 >nul
 
 :: 8. Open Web Dashboard in default browser
 echo [INFO] Loading premium dashboard in your browser...
-start "" "%PROJECT_ROOT%web_dashboard\index.html"
+start "" "http://127.0.0.1:8000/dashboard"
 
 echo ========================================================================
 echo ✅ Athanur Agro is live on Local Host. Dashboard opened successfully.
