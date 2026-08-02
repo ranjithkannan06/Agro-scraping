@@ -58,13 +58,17 @@ class PipelineSettings:
         (failed_root / "screenshots").mkdir(parents=True, exist_ok=True)
         (failed_root / "html").mkdir(parents=True, exist_ok=True)
 
+        raw_backend_url = os.getenv("BACKEND_INTERNAL_URL", DEFAULT_BACKEND_URL)
+        if not os.path.exists("/.dockerenv") and "://backend:" in raw_backend_url:
+            raw_backend_url = raw_backend_url.replace("://backend:", "://127.0.0.1:")
+
         return cls(
             source_url=os.getenv("SCRAPER_SOURCE_URL", DEFAULT_SOURCE_URL),
             mongodb_url=raw_mongo_url,
             database_name=os.getenv("DATABASE_NAME", DEFAULT_DATABASE_NAME),
             google_sheet_id=os.getenv("GOOGLE_SHEET_ID"),
             google_credentials_file=os.getenv("GOOGLE_CREDENTIALS_FILE", "firebase-service-account.json"),
-            backend_internal_url=os.getenv("BACKEND_INTERNAL_URL", DEFAULT_BACKEND_URL),
+            backend_internal_url=raw_backend_url,
             output_root=output_root,
             log_root=log_root,
             failed_pages_root=failed_root,
