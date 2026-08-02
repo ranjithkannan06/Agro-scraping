@@ -372,7 +372,8 @@
 
     <!-- Script Section -->
     <script>
-        const API_BASE = 'http://127.0.0.1:8000/api';
+        const isFileProtocol = window.location.protocol === 'file:' || window.location.origin === 'null' || !window.location.host;
+        const API_BASE = isFileProtocol ? 'http://127.0.0.1:8000/api' : `${window.location.origin}/api`;
         
         let currentLang = 'en';
         let allPrices = [];
@@ -853,7 +854,13 @@
 
         // --- WEBSOCKET CONNECTION & AUTO-RECONNECT LOGIC ---
         function triggerWebSocketConnection() {
-            const wsUrl = API_BASE.replace('http', 'ws').replace('/api', '') + '/ws/prices';
+            // Derive ws:// or wss:// directly from the page's own protocol and host.
+            // This works over plain HTTP locally (ws://) and HTTPS on Northflank (wss://)
+            // without any fragile string replacement on API_BASE.
+            const wsScheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
+            const wsUrl = isFileProtocol 
+                ? 'ws://127.0.0.1:8000/ws/prices' 
+                : `${wsScheme}://${window.location.host}/ws/prices`;
             const badge = document.getElementById('connectionBadge');
             const dot = document.getElementById('connectionBadgeDot');
             const text = document.getElementById('connectionBadgeText');
