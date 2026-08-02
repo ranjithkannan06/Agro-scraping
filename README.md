@@ -202,10 +202,63 @@ Root-level debug scripts for troubleshooting specific components:
 
 ## 🐳 Northflank Deployment
 
-1. **Backend service**: build from `backend/Dockerfile` → start command is baked in (`uvicorn`)
-2. **Scraper**: run via **GitHub Actions** (not as a Northflank persistent service — Playwright is too heavy to run 24/7)
-3. **Secrets**: inject `firebase-service-account.json` via Northflank secret files; set all env vars in Northflank environment config
-4. **Health check**: Northflank should probe `/health` on port 8000
+### Services to create
+
+| Northflank resource | Image source | Notes |
+|---|---|---|
+| **Backend** (service) | `backend/Dockerfile` | Start command baked in (`uvicorn`); expose port 8000; set health check path to `/health` |
+| **Scraper** (cron job) | `scraper/Dockerfile` | Run as a **cron job**, not a persistent service. Schedule via Northflank cron (e.g. `0 4,9 * * *` UTC). The container exits with code 0 on success. |
+| **MongoDB** | Northflank managed MongoDB addon | Provides `MONGODB_URL` automatically via the addon's connection secrets |
+
+### Environment Variables
+
+Create a **secret group** in Northflank and link it to both the Backend service and the Scraper cron job.
+
+#### MongoDB connection — from the Northflank MongoDB addon
+
+These values are auto-generated when you add a MongoDB addon. Copy them from the addon's **Connection details** tab.
+
+| Variable | Required by | Source |
+|---|---|---|
+| `MONGODB_URL` | Backend ✅ · Scraper ✅ | MongoDB addon → **Connection string** (e.g. `mongodb://user:pass@host:port/dbname`) |
+
+> [!IMPORTANT]
+> Use the **internal** connection string (not the public one) so backend and scraper talk to MongoDB over Northflank's private network.
+
+#### Application config — set manually in the secret group
+
+| Variable | Required by | Value / Notes |
+|---|---|---|
+| `DATABASE_NAME` | Backend ✅ · Scraper ✅ | e.g. `harvesthub`. Must match across both services. |
+| `INTERNAL_API_SECRET` | Backend ✅ · Scraper ✅ | Any strong random string. Scraper sends this header when calling `/api/internal/*` on the backend. Keep identical on both. |
+| `ALLOWED_ORIGINS` | Backend ✅ only | Comma-separated list of allowed CORS origins, e.g. `https://your-app.northflank.app,https://yourdomain.com`. Defaults to `*` if unset (open — not recommended for production). |
+| `BACKEND_INTERNAL_URL` | Scraper ✅ only | Internal URL of the backend service, e.g. `http://backend:8000`. Used by the scraper to call `/api/internal/notify` after each run. |
+
+#### Optional variables
+
+| Variable | Required by | Value / Notes |
+|---|---|---|
+| `GOOGLE_SHEET_ID` | Scraper | Google Sheets ID to sync price data to. Leave unset to skip Sheets export. |
+| `GOOGLE_CREDENTIALS_FILE` | Scraper | Path inside the container to the service account JSON. Inject via Northflank **secret file** at `/app/firebase-service-account.json` and set this to that path. |
+| `FIREBASE_CREDENTIALS_PATH` | Backend | Same secret file path for Firebase Admin SDK (push notifications). Inject via Northflank secret file. |
+
+### Health check
+
+Configure the Northflank health check to probe:
+```
+GET /health   port 8000
+```
+
+### Scraper cron schedule
+
+In Northflank, create the scraper as a **cron job** resource (not a service). Set the cron expression to:
+```
+0 4,9 * * *
+```
+This runs at 04:00 UTC (09:30 IST) and 09:00 UTC (14:30 IST).
+
+> [!NOTE]
+> `restart: "no"` in `docker-compose.yml` is only for local development correctness (the scraper is a one-shot job). Northflank's cron retry/restart behavior is configured separately in the cron job settings in the Northflank dashboard — it is **not** controlled by the compose file.
 
 ---
 

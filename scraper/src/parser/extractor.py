@@ -218,12 +218,13 @@ async def click_search_when_enabled(page) -> bool:
 async def click_next_page(page) -> bool:
     next_btn_handle = await page.evaluate_handle(
         """() => {
-            const els = Array.from(document.querySelectorAll("button, a, li, span.page-link"));
+            const els = Array.from(document.querySelectorAll("button, a, li, span, .page-link"));
             return els.find(el => {
-                const text = (el.innerText || el.textContent || "").trim();
+                const text = (el.innerText || el.textContent || "").trim().toLowerCase();
+                const label = (el.getAttribute("aria-label") || "").trim().toLowerCase();
                 const parentDisabled = el.parentElement && el.parentElement.classList.contains("disabled");
                 const isClickable = !el.classList.contains("disabled") && !el.hasAttribute("disabled") && !parentDisabled;
-                return (text === ">" || text.toLowerCase() === "next" || text === "»") && isClickable;
+                return (text === ">" || text === "next" || text === "»" || label === "next") && isClickable;
             });
         }"""
     )
