@@ -8,10 +8,10 @@ if sys.platform == 'win32':
     asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
 
 # Load environment variables
-load_dotenv()
+load_dotenv(os.path.join(os.path.dirname(os.path.dirname(__file__)), ".env"))
 
 # Add scraper/src to path
-sys.path.append(os.path.join(os.path.dirname(__file__), "scraper", "src"))
+sys.path.append(os.path.join(os.path.dirname(os.path.dirname(__file__)), "scraper", "src"))
 
 from database import Database
 from google_sheets import GoogleSheetsService

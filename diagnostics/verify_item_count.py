@@ -11,8 +11,8 @@ import asyncio
 import sys
 import os
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "scraper", "src"))
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "scraper", "src", "scrapers"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(__file__)), "scraper", "src"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(__file__)), "scraper", "src", "scrapers"))
 
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())

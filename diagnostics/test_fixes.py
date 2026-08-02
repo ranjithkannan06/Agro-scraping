@@ -4,7 +4,7 @@ Run from the project root:
     .venv/Scripts/python.exe test_fixes.py
 """
 import sys, os
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "scraper", "src"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(__file__)), "scraper", "src"))
 
 from parser.extractor import parse_price, clean_date_string, _detect_columns
 

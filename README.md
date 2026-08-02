@@ -185,18 +185,22 @@ A `concurrency` group prevents simultaneous runs. Failed runs are retried by Git
 
 ---
 
-## 🔬 Diagnostic Scripts (Dev Only)
+## 🔬 Diagnostic & Utility Scripts (Dev Only)
 
-Root-level debug scripts for troubleshooting specific components:
+Diagnostic and utility scripts located in the `diagnostics/` directory for troubleshooting specific components:
 
-| Script | What it checks |
-|---|---|
-| `check_network.py` | Reachability of vayalagro.com |
-| `check_elements.py` | Dropdowns and buttons on live page |
-| `check_page_structure.py` | Category→district dropdown reactivity |
-| `check_detail_page.py` | Price history table extraction |
-| `check_sheets.py` | Google Sheets connection + write access |
-| `check_mongodb.py` | Record counts and breakdown by category |
+| Script | What it checks / does | Run Command |
+|---|---|---|
+| [check_network.py](file:///d:/agri/agri/diagnostics/check_network.py) | Reachability of vayalagro.com | `.venv/Scripts/python diagnostics/check_network.py` |
+| [check_elements.py](file:///d:/agri/agri/diagnostics/check_elements.py) | Dropdowns and buttons on live page | `.venv/Scripts/python diagnostics/check_elements.py` |
+| [check_page_structure.py](file:///d:/agri/agri/diagnostics/check_page_structure.py) | Category→district dropdown reactivity | `.venv/Scripts/python diagnostics/check_page_structure.py` |
+| [check_detail_page.py](file:///d:/agri/agri/diagnostics/check_detail_page.py) | Price history table extraction | `.venv/Scripts/python diagnostics/check_detail_page.py` |
+| [check_sheets.py](file:///d:/agri/agri/diagnostics/check_sheets.py) | Google Sheets connection + write access | `.venv/Scripts/python diagnostics/check_sheets.py` |
+| [check_mongodb.py](file:///d:/agri/agri/diagnostics/check_mongodb.py) | Record counts and breakdown by category | `.venv/Scripts/python diagnostics/check_mongodb.py` |
+| [diagnose_api.py](file:///d:/agri/agri/diagnostics/diagnose_api.py) | Targeted API probes (unicode-safe) | `.venv/Scripts/python diagnostics/diagnose_api.py` |
+| [diagnose_pagination.py](file:///d:/agri/agri/diagnostics/diagnose_pagination.py) | Probing page structure & details | `.venv/Scripts/python diagnostics/diagnose_pagination.py` |
+| [verify_item_count.py](file:///d:/agri/agri/diagnostics/verify_item_count.py) | Verifying item counts match source totals | `.venv/Scripts/python diagnostics/verify_item_count.py` |
+| [dump_to_sheets.py](file:///d:/agri/agri/diagnostics/dump_to_sheets.py) | Manually sync database records to Google Sheets | `.venv/Scripts/python diagnostics/dump_to_sheets.py` |
 
 ---
 

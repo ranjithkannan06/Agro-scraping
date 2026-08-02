@@ -15,7 +15,7 @@ sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="repla
 # Load .env manually
 try:
     from dotenv import load_dotenv
-    load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
+    load_dotenv(os.path.join(os.path.dirname(os.path.dirname(__file__)), ".env"))
 except ImportError:
     pass
 
@@ -24,7 +24,15 @@ from google.oauth2.service_account import Credentials
 
 SHEET_ID    = os.getenv("GOOGLE_SHEET_ID", "")
 CREDS_FILE  = os.getenv("GOOGLE_CREDENTIALS_FILE", "firebase-service-account.json")
-CREDS_PATH  = os.path.abspath(CREDS_FILE)
+# Resolve credentials path relative to project root if it exists there
+root_dir = os.path.dirname(os.path.dirname(__file__))
+if not os.path.isabs(CREDS_FILE):
+    if os.path.exists(CREDS_FILE):
+        CREDS_PATH = os.path.abspath(CREDS_FILE)
+    else:
+        CREDS_PATH = os.path.abspath(os.path.join(root_dir, CREDS_FILE))
+else:
+    CREDS_PATH = CREDS_FILE
 
 print("=" * 60)
 print("GOOGLE SHEETS DIAGNOSTIC")
