@@ -8,6 +8,13 @@ import random
 import sys
 import traceback
 
+try:
+    import psutil as _psutil
+    _PSUTIL_AVAILABLE = True
+except ImportError:  # pragma: no cover
+    _psutil = None  # type: ignore
+    _PSUTIL_AVAILABLE = False
+
 from playwright.async_api import async_playwright
 
 try:
@@ -22,6 +29,42 @@ if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
 
 logger = logging.getLogger("vayal_scraper")
+
+import gc
+
+# ---------------------------------------------------------------------------
+# Adaptive memory throttle (Triggers pause at 95% RAM, resumes under 88%)
+# ---------------------------------------------------------------------------
+_RAM_HIGH_WATERMARK = float(os.getenv("SCRAPER_RAM_HIGH_PCT", "95"))  # pause above 95%
+_RAM_LOW_WATERMARK  = float(os.getenv("SCRAPER_RAM_LOW_PCT",  "88"))  # resume below 88%
+_RAM_POLL_INTERVAL  = 5  # check every 5 seconds while paused
+
+
+async def _wait_for_memory() -> None:
+    """Block until system RAM is below the low watermark.
+
+    Called before opening every new browser tab so the scraper self-throttles
+    on memory-constrained hosts instead of crashing with OOM.  Does nothing if
+    psutil is not installed.
+    """
+    if not _PSUTIL_AVAILABLE:
+        return
+    ram = _psutil.virtual_memory().percent
+    if ram < _RAM_HIGH_WATERMARK:
+        return  # fast path — no waiting needed
+    logger.warning(
+        "RAM at %.1f%% (>= %.0f%% threshold). Pausing tab launches and triggering GC until RAM drops below %.0f%%.",
+        ram, _RAM_HIGH_WATERMARK, _RAM_LOW_WATERMARK,
+    )
+    gc.collect()
+    while True:
+        await asyncio.sleep(_RAM_POLL_INTERVAL)
+        gc.collect()
+        ram = _psutil.virtual_memory().percent
+        if ram < _RAM_LOW_WATERMARK:
+            logger.info("RAM recovered to %.1f%%. Resuming scraping tasks.", ram)
+            return
+        logger.warning("RAM still at %.1f%%. Continuing to wait...", ram)
 
 from config.constants import VAYAL_CATEGORIES, VAYAL_USER_AGENTS
 from parser.extractor import (
@@ -230,6 +273,7 @@ async def _scrape_link_history(context, semaphore: asyncio.Semaphore, link_meta:
         logger.info("Skipping %s at %s because it was already scraped today.", commodity, market)
         return []
     async with semaphore:
+        await _wait_for_memory()  # pause if system RAM > 90%
         detail_page = await context.new_page()
         try:
             records = await scrape_detail_page(
