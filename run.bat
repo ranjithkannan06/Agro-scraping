@@ -17,14 +17,34 @@ if "%CHOICE%"=="2" (
     echo 🐋 STARTING DOCKER CONTAINERIZED SERVICES...
     echo ========================================================================
     
-    :: Check if Docker is running
+    :: Check if Docker is running, auto-start if closed
     docker info >nul 2>nul
     if %errorlevel% neq 0 (
-        echo [ERROR] Docker Desktop is not running!
-        echo Please open Docker Desktop and wait for the engine to start, then try again.
-        echo.
-        pause
-        exit /b 1
+        echo [INFO] Docker Desktop Engine is not active. Attempting to launch Docker Desktop...
+        if exist "C:\Program Files\Docker\Docker\Docker Desktop.exe" (
+            start "" "C:\Program Files\Docker\Docker\Docker Desktop.exe"
+            echo [INFO] Waiting for Docker Engine to initialize (up to 30s)...
+            set "DOCKER_READY=0"
+            for /l %%i in (1,1,30) do (
+                docker info >nul 2>nul
+                if !errorlevel! equ 0 (
+                    set "DOCKER_READY=1"
+                    echo [INFO] Docker Engine is ready!
+                    goto :docker_ready
+                )
+                ping 127.0.0.1 -n 2 >nul
+            )
+            :docker_ready
+            if "!DOCKER_READY!"=="0" (
+                echo [ERROR] Docker Desktop startup timed out. Please open Docker Desktop manually and wait until it starts.
+                pause
+                exit /b 1
+            )
+        ) else (
+            echo [ERROR] Docker Desktop was not found at standard path. Please launch Docker Desktop manually.
+            pause
+            exit /b 1
+        )
     )
     
     echo [INFO] Booting Farmer's Hub services via Docker Compose (with Nginx Web Server)...
