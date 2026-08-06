@@ -175,6 +175,12 @@
                     <span id="connectionBadgeDot" class="live-dot offline"></span>
                     <span id="connectionBadgeText">Offline</span>
                 </div>
+
+                <!-- Auto-sync indicator -->
+                <div class="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-medium bg-white/60 border border-[#d9dec8] text-[#7a5a3a]">
+                    <svg class="w-3 h-3 opacity-70" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+                    <span id="lastSyncedBadge">Checking...</span>
+                </div>
                 
                 <button id="langToggle" onclick="toggleLanguage()" class="px-3 sm:px-4 py-2 border border-[#d9dec8] bg-white/70 rounded-lg text-sm font-bold text-[#3f2f1f] hover:bg-[#f3efe1] flex items-center gap-2 transition-all duration-200">
                     🌐 English
@@ -1142,6 +1148,42 @@
             }
         });
 
+        // --- AUTO-REFRESH POLLING (fallback + live sync) ---
+        // Tracks the latest scraped_at timestamp seen from the API.
+        // Every 90 seconds it silently checks — if new data arrived it
+        // refreshes the display automatically, even if the WS event was missed.
+        let _lastKnownScrapedAt = null;
+        let _lastSyncedEl = document.getElementById('lastSyncedBadge');
+
+        async function _checkForNewData() {
+            try {
+                const res = await fetch(`${API_BASE}/districts/stats`, { cache: 'no-store' });
+                if (!res.ok) return;
+                const data = await res.json();
+                const latest = data.last_updated || null;
+
+                if (_lastSyncedEl) {
+                    const now = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+                    _lastSyncedEl.textContent = `Synced ${now}`;
+                }
+
+                if (latest && latest !== _lastKnownScrapedAt) {
+                    if (_lastKnownScrapedAt !== null) {
+                        // New data detected — silently refresh everything
+                        console.log('🔄 New data detected via polling. Auto-refreshing...');
+                        loadLatestPrices();
+                        fetchDatabaseStats();
+                        const today = new Date().toISOString().split('T')[0];
+                        populateFilters(today);
+                        showToast('🌿 Dashboard updated with fresh market data!');
+                    }
+                    _lastKnownScrapedAt = latest;
+                }
+            } catch (e) {
+                // silent — polling should never crash the page
+            }
+        }
+
         // --- INITIALIZATION GATE ---
         window.addEventListener('DOMContentLoaded', () => {
             // 1. Trigger cache-busted REST loading immediately on page load
@@ -1150,13 +1192,18 @@
             // 2. Fetch database stats for the interactive card
             fetchDatabaseStats();
             
-            // 2. Load district search filters and categories
+            // 3. Load district search filters and categories
             const today = new Date().toISOString().split('T')[0];
             populateFilters(today);
             populateCategories();
             
-            // 3. Fire WebSocket trigger
+            // 4. Fire WebSocket trigger for instant push updates
             triggerWebSocketConnection();
+
+            // 5. Start smart polling fallback — check for new data every 90 seconds
+            //    This ensures the dashboard refreshes even if a WS event is missed
+            _checkForNewData(); // seed the baseline timestamp immediately
+            setInterval(_checkForNewData, 90000);
         });
 
     </script>
