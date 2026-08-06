@@ -30,6 +30,10 @@ if "%CHOICE%"=="2" (
         )
     )
     
+    echo [INFO] Cleaning up any old conflicting containers...
+    docker-compose down --remove-orphans >nul 2>nul
+    docker rm -f harvesthub_mongo harvesthub_backend harvesthub_scraper harvesthub_nginx >nul 2>nul
+    
     echo [INFO] Booting Farmer's Hub services via Docker Compose...
     docker-compose up --build -d
     if !errorlevel! neq 0 (
