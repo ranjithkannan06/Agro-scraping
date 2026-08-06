@@ -53,10 +53,17 @@ if "%CHOICE%"=="2" (
     echo [INFO] Waiting 5 seconds for containers to initialize...
     ping 127.0.0.1 -n 6 >nul
     
+    for /f "tokens=*" %%a in ('powershell -Command "((Get-NetIPAddress -AddressFamily IPv4 | Where-Object { `$_.IPAddress -notlike '127.*' -and `$_.IPAddress -notlike '169.254.*' }).IPAddress)[-1]"') do set "LOCAL_IP=%%a"
+
     start "" "http://localhost"
     
     echo ========================================================================
-    echo ✅ Farmer's Hub is live on Local Host via Nginx (http://localhost).
+    echo 🌐 YOUR LAPTOP IS OPERATING AS A CONTAINERIZED LOCAL SERVER!
+    echo ========================================================================
+    echo  • On this Laptop:          http://localhost
+    if defined LOCAL_IP (
+    echo  • On Mobile / Wi-Fi Devices: http://!LOCAL_IP!
+    )
     echo ========================================================================
     pause
     exit /b 0
@@ -131,11 +138,19 @@ start "Athanur Scraper" /min cmd /k "cd /d %PROJECT_ROOT% && python scraper/src/
 :: 7. Wait 2 seconds
 ping 127.0.0.1 -n 3 >nul
 
-:: 8. Open Web Dashboard in default browser
+:: 8. Detect Laptop Local Network IP Address
+for /f "tokens=*" %%a in ('powershell -Command "((Get-NetIPAddress -AddressFamily IPv4 | Where-Object { `$_.IPAddress -notlike '127.*' -and `$_.IPAddress -notlike '169.254.*' }).IPAddress)[-1]"') do set "LOCAL_IP=%%a"
+
+:: 9. Open Web Dashboard in default browser
 echo [INFO] Loading dashboard from local HTTP web server...
 start "" "http://127.0.0.1:8000"
 
 echo ========================================================================
-echo ✅ Farmer's Hub is live as a Local HTTP Web Server (http://127.0.0.1:8000)
+echo 🌐 YOUR LAPTOP IS NOW OPERATING AS A LOCAL NETWORK SERVER!
+echo ========================================================================
+echo  • On this Laptop:          http://127.0.0.1:8000
+if defined LOCAL_IP (
+echo  • On Mobile / Wi-Fi Devices: http://!LOCAL_IP!:8000
+)
 echo ========================================================================
 pause
