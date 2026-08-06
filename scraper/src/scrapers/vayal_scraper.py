@@ -40,12 +40,12 @@ _RAM_LOW_WATERMARK  = float(os.getenv("SCRAPER_RAM_LOW_PCT",  "88"))  # resume b
 _RAM_POLL_INTERVAL  = 5  # check every 5 seconds while paused
 
 
-async def _wait_for_memory() -> None:
-    """Block until system RAM is below the low watermark.
+async def _wait_for_memory(timeout_seconds: int = 120) -> None:
+    """Block until system RAM is below the low watermark, with a hard timeout.
 
-    Called before opening every new browser tab so the scraper self-throttles
-    on memory-constrained hosts instead of crashing with OOM.  Does nothing if
-    psutil is not installed.
+    If RAM doesn't recover within `timeout_seconds`, we log a warning and
+    proceed anyway — this avoids a permanent deadlock when open browser tabs
+    prevent RAM from dropping.
     """
     if not _PSUTIL_AVAILABLE:
         return
@@ -53,18 +53,21 @@ async def _wait_for_memory() -> None:
     if ram < _RAM_HIGH_WATERMARK:
         return  # fast path — no waiting needed
     logger.warning(
-        "RAM at %.1f%% (>= %.0f%% threshold). Pausing tab launches and triggering GC until RAM drops below %.0f%%.",
-        ram, _RAM_HIGH_WATERMARK, _RAM_LOW_WATERMARK,
+        "RAM at %.1f%% (>= %.0f%% threshold). Pausing tab launches until RAM drops below %.0f%% (max wait: %ds).",
+        ram, _RAM_HIGH_WATERMARK, _RAM_LOW_WATERMARK, timeout_seconds,
     )
     gc.collect()
-    while True:
+    waited = 0
+    while waited < timeout_seconds:
         await asyncio.sleep(_RAM_POLL_INTERVAL)
         gc.collect()
+        waited += _RAM_POLL_INTERVAL
         ram = _psutil.virtual_memory().percent
         if ram < _RAM_LOW_WATERMARK:
             logger.info("RAM recovered to %.1f%%. Resuming scraping tasks.", ram)
             return
-        logger.warning("RAM still at %.1f%%. Continuing to wait...", ram)
+        logger.warning("RAM still at %.1f%% (%ds waited).", ram, waited)
+    logger.warning("RAM wait timed out after %ds. Proceeding despite high memory pressure.", timeout_seconds)
 
 from config.constants import VAYAL_CATEGORIES, VAYAL_USER_AGENTS
 from parser.extractor import (
@@ -81,6 +84,35 @@ from parser.extractor import (
     selectors_are_online,
     wait_for_dropdown_options,
 )
+
+
+async def _wait_for_dropdowns(page, max_wait_ms: int = 15000) -> bool:
+    """Wait until both Category and District dropdowns have at least 2 options.
+
+    The Vayal Agro page loads dropdown options via AJAX after the initial HTML.
+    A fixed sleep is unreliable — this polls until the options actually appear
+    or the timeout expires.
+    """
+    poll_interval = 500
+    elapsed = 0
+    while elapsed < max_wait_ms:
+        try:
+            opt_counts = await page.evaluate("""() => {
+                const selects = Array.from(document.querySelectorAll('select'));
+                const cat = selects.find(s => s.options[0]?.text.toLowerCase().includes('category'));
+                const dist = selects.find(s => s.options[0]?.text.toLowerCase().includes('district'));
+                return {cat: cat ? cat.options.length : 0, dist: dist ? dist.options.length : 0};
+            }""")
+            if opt_counts.get("cat", 0) >= 2 and opt_counts.get("dist", 0) >= 2:
+                logger.info("Dropdowns ready: category=%d options, district=%d options",
+                            opt_counts["cat"], opt_counts["dist"])
+                return True
+        except Exception:
+            pass
+        await page.wait_for_timeout(poll_interval)
+        elapsed += poll_interval
+    logger.warning("Dropdowns did not populate within %dms — page may be slow or structure changed.", max_wait_ms)
+    return False
 
 
 async def scrape_vayal_flowers(force=False, persist=None, source_url=None, concurrent_tabs=3):
@@ -115,7 +147,8 @@ async def scrape_vayal_flowers(force=False, persist=None, source_url=None, concu
             seen_hrefs = set()
 
             await robust_action(page, "goto", base_url)
-            await page.wait_for_timeout(4000)
+            # Wait up to 15 seconds for AJAX dropdowns to populate with options
+            await _wait_for_dropdowns(page)
 
             direct_records = await _collect_direct_links(context, page, tab_semaphore, seen_hrefs, scraped_today_keys, force)
             all_records.extend(direct_records)
@@ -164,7 +197,7 @@ async def _collect_form_results(context, page, semaphore: asyncio.Semaphore, bas
     records = []
 
     await robust_action(page, "goto", base_url)
-    await page.wait_for_timeout(3000)
+    await _wait_for_dropdowns(page)
     if not await selectors_are_online(page):
         logger.info("Dynamic search form dropdowns are offline. Form traversal skipped.")
         return records
@@ -189,7 +222,7 @@ async def _collect_category_results(context, page, semaphore: asyncio.Semaphore,
     records = []
 
     await robust_action(page, "goto", base_url)
-    await page.wait_for_timeout(3000)
+    await _wait_for_dropdowns(page)
     if not await wait_for_dropdown_options(page, "category"):
         logger.warning("Category options failed to load for %s.", category)
         return records

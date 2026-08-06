@@ -182,9 +182,10 @@ async def main_scheduler(force: bool = False) -> None:
             await scheduled_job(force=force)
 
     scheduler = AsyncIOScheduler()
-    # Run at 04:00 UTC (09:30 IST) and 09:00 UTC (14:30 IST)
-    scheduler.add_job(_safe_job, "cron", hour=4, minute=0, id="morning_run")
-    scheduler.add_job(_safe_job, "cron", hour=9, minute=0, id="afternoon_run")
+    # Run every 30 mins between 10:00 AM and 12:00 PM IST
+    # 10:00 AM IST = 04:30 UTC, 10:30 = 05:00, 11:00 = 05:30, 11:30 = 06:00
+    scheduler.add_job(_safe_job, "cron", hour="4-6", minute="0,30", id="ist_window_run")
+
     scheduler.start()
     logger.info("Scheduler started. Jobs: 04:00 UTC and 09:00 UTC daily.")
 
