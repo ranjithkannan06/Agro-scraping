@@ -17,43 +17,32 @@ if "%CHOICE%"=="2" (
     echo 🐋 STARTING DOCKER CONTAINERIZED SERVICES...
     echo ========================================================================
     
-    :: Check if Docker is running, auto-start if closed
     docker info >nul 2>nul
-    if %errorlevel% neq 0 (
-        echo [INFO] Docker Desktop Engine is not active. Attempting to launch Docker Desktop...
+    if !errorlevel! neq 0 (
+        echo [INFO] Docker Desktop Engine is closed. Launching Docker Desktop...
         if exist "C:\Program Files\Docker\Docker\Docker Desktop.exe" (
             start "" "C:\Program Files\Docker\Docker\Docker Desktop.exe"
-            echo [INFO] Waiting for Docker Engine to initialize (up to 30s)...
-            set "DOCKER_READY=0"
-            for /l %%i in (1,1,30) do (
-                docker info >nul 2>nul
-                if !errorlevel! equ 0 (
-                    set "DOCKER_READY=1"
-                    echo [INFO] Docker Engine is ready!
-                    goto :docker_ready
-                )
-                ping 127.0.0.1 -n 2 >nul
-            )
-            :docker_ready
-            if "!DOCKER_READY!"=="0" (
-                echo [ERROR] Docker Desktop startup timed out. Please open Docker Desktop manually and wait until it starts.
-                pause
-                exit /b 1
-            )
+            echo [INFO] Waiting for Docker Engine to start...
+            call :wait_for_docker
         ) else (
-            echo [ERROR] Docker Desktop was not found at standard path. Please launch Docker Desktop manually.
-            pause
-            exit /b 1
+            echo [ERROR] Docker Desktop was not found. Switching to Local Host Mode...
+            goto :run_local
         )
     )
     
-    echo [INFO] Booting Farmer's Hub services via Docker Compose (with Nginx Web Server)...
+    echo [INFO] Booting Farmer's Hub services via Docker Compose...
     docker-compose up --build -d
+    if !errorlevel! neq 0 (
+        echo [ERROR] Docker Compose failed to start containers.
+        echo Please ensure Docker Desktop is running properly or select Local Host Mode.
+        pause
+        exit /b 1
+    )
     
     echo [INFO] Waiting 5 seconds for containers to initialize...
     ping 127.0.0.1 -n 6 >nul
     
-    for /f "tokens=*" %%a in ('powershell -Command "((Get-NetIPAddress -AddressFamily IPv4 | Where-Object { `$_.IPAddress -notlike '127.*' -and `$_.IPAddress -notlike '169.254.*' }).IPAddress)[-1]"') do set "LOCAL_IP=%%a"
+    for /f "tokens=*" %%a in ('powershell -Command "(Get-NetIPAddress -AddressFamily IPv4 | Where-Object IPAddress -notlike '127.*' | Where-Object IPAddress -notlike '169.254.*' | Select-Object -ExpandProperty IPAddress)[-1]"') do set "LOCAL_IP=%%a"
 
     start "" "http://localhost"
     
@@ -68,6 +57,8 @@ if "%CHOICE%"=="2" (
     pause
     exit /b 0
 )
+
+:run_local
 
 :: ------------------------------------------------------------------------
 :: Run Locally (Option 1)
@@ -139,7 +130,7 @@ start "Athanur Scraper" /min cmd /k "cd /d %PROJECT_ROOT% && python scraper/src/
 ping 127.0.0.1 -n 3 >nul
 
 :: 8. Detect Laptop Local Network IP Address
-for /f "tokens=*" %%a in ('powershell -Command "((Get-NetIPAddress -AddressFamily IPv4 | Where-Object { `$_.IPAddress -notlike '127.*' -and `$_.IPAddress -notlike '169.254.*' }).IPAddress)[-1]"') do set "LOCAL_IP=%%a"
+for /f "tokens=*" %%a in ('powershell -Command "(Get-NetIPAddress -AddressFamily IPv4 | Where-Object IPAddress -notlike '127.*' | Where-Object IPAddress -notlike '169.254.*' | Select-Object -ExpandProperty IPAddress)[-1]"') do set "LOCAL_IP=%%a"
 
 :: 9. Open Web Dashboard in default browser
 echo [INFO] Loading dashboard from local HTTP web server...
@@ -154,3 +145,26 @@ echo  • On Mobile / Wi-Fi Devices: http://!LOCAL_IP!:8000
 )
 echo ========================================================================
 pause
+exit /b 0
+
+:: ------------------------------------------------------------------------
+:: Helper Subroutine: Wait for Docker Desktop Engine
+:: ------------------------------------------------------------------------
+:wait_for_docker
+set "COUNT=0"
+:docker_loop
+set /a COUNT+=1
+docker info >nul 2>nul
+if !errorlevel! equ 0 (
+    echo [INFO] Docker Engine is active and ready!
+    exit /b 0
+)
+if %COUNT% geq 25 (
+    echo [WARNING] Docker Desktop is taking a while to start.
+    echo Please make sure Docker Desktop is open and wait until it is ready, then press any key to continue.
+    pause
+    exit /b 0
+)
+echo [WAIT] Waiting for Docker Engine to initialize... (%COUNT%/25)
+ping 127.0.0.1 -n 2 >nul
+goto :docker_loop
