@@ -33,7 +33,7 @@ class GoogleSheetsSynchronizer:
         self.logger = logger
         self.worksheet = None
 
-    def connect(self) -> None:
+    def connect(self, retries: int = 3) -> None:
         if not self.sheet_id:
             self.logger.warning("GOOGLE_SHEET_ID is not set; Sheets sync skipped.")
             return
@@ -47,49 +47,73 @@ class GoogleSheetsSynchronizer:
             "https://www.googleapis.com/auth/spreadsheets",
             "https://www.googleapis.com/auth/drive",
         ]
-        credentials = Credentials.from_service_account_file(str(credentials_path), scopes=scopes)
-        client = gspread.authorize(credentials)
-        self.worksheet = client.open_by_key(self.sheet_id).sheet1
-        if not self.worksheet.row_values(1):
-            self.worksheet.append_row(self.headers)
+        
+        import time
+        for attempt in range(1, retries + 1):
+            try:
+                credentials = Credentials.from_service_account_file(str(credentials_path), scopes=scopes)
+                client = gspread.authorize(credentials)
+                self.worksheet = client.open_by_key(self.sheet_id).sheet1
+                if not self.worksheet.row_values(1):
+                    self.worksheet.append_row(self.headers)
+                return
+            except Exception as exc:
+                self.logger.warning("Google Sheets connection attempt %d/%d failed: %s", attempt, retries, exc)
+                if attempt < retries:
+                    time.sleep(2 * attempt)
+                else:
+                    self.logger.error("Failed to connect to Google Sheets after %d attempts.", retries)
+                    self.worksheet = None
 
-    def sync(self, records: Iterable[CommodityRecord]) -> dict:
+    def sync(self, records: Iterable[CommodityRecord], retries: int = 3) -> dict:
         batch = list(records)
         if not batch:
             return {"appended": 0, "updated": 0}
-        if self.worksheet is None:
-            self.connect()
-        if self.worksheet is None:
-            return {"appended": 0, "updated": 0}
+        
+        import time
+        for attempt in range(1, retries + 1):
+            try:
+                if self.worksheet is None:
+                    self.connect()
+                if self.worksheet is None:
+                    return {"appended": 0, "updated": 0}
 
-        existing_rows = self.worksheet.get_all_values()
-        if not existing_rows:
-            self.worksheet.append_row(self.headers)
-            existing_rows = [self.headers]
+                existing_rows = self.worksheet.get_all_values()
+                if not existing_rows:
+                    self.worksheet.append_row(self.headers)
+                    existing_rows = [self.headers]
 
-        row_by_key = {}
-        for row_number, row in enumerate(existing_rows[1:], start=2):
-            if len(row) >= 4:
-                district = row[9] if len(row) > 9 else ""
-                key = (row[2], district, row[3], row[0])
-                row_by_key[key] = (row_number, row)
+                row_by_key = {}
+                for row_number, row in enumerate(existing_rows[1:], start=2):
+                    if len(row) >= 4:
+                        district = row[9] if len(row) > 9 else ""
+                        key = (row[2], district, row[3], row[0])
+                        row_by_key[key] = (row_number, row)
 
-        appends: List[List[str]] = []
-        updates = 0
-        for record in sorted(batch, key=lambda r: (r.date, r.commodity, r.district), reverse=True):
-            row = self._to_row(record)
-            current = row_by_key.get(record.key)
-            if current is None:
-                appends.append(row)
-            elif current[1] != row:
-                self.worksheet.update(f"A{current[0]}:J{current[0]}", [row])
-                updates += 1
+                appends: List[List[str]] = []
+                updates = 0
+                for record in sorted(batch, key=lambda r: (r.date, r.commodity, r.district), reverse=True):
+                    row = self._to_row(record)
+                    current = row_by_key.get(record.key)
+                    if current is None:
+                        appends.append(row)
+                    elif current[1] != row:
+                        self.worksheet.update(f"A{current[0]}:J{current[0]}", [row])
+                        updates += 1
 
-        if appends:
-            self.worksheet.append_rows(appends, value_input_option="USER_ENTERED")
+                if appends:
+                    self.worksheet.append_rows(appends, value_input_option="USER_ENTERED")
 
-        self._format_sheet()
-        return {"appended": len(appends), "updated": updates}
+                self._format_sheet()
+                return {"appended": len(appends), "updated": updates}
+            except Exception as exc:
+                self.logger.warning("Google Sheets sync attempt %d/%d failed: %s", attempt, retries, exc)
+                self.worksheet = None  # Reset connection for retry
+                if attempt < retries:
+                    time.sleep(3 * attempt)
+                else:
+                    self.logger.error("Google Sheets sync failed after %d attempts: %s", retries, exc)
+                    return {"appended": 0, "updated": 0}
 
     def _resolve_credentials(self) -> Path | None:
         candidates = [
