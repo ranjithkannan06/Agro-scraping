@@ -2,7 +2,7 @@
 setlocal enabledelayedexpansion
 
 echo ========================================================================
-echo 🌾 FARMER'S HUB (ATHANUR AGRO) - SERVICES LAUNCHER
+echo 🌾 FARMER'S HUB (HARVEST HUB) - SERVICES LAUNCHER
 echo ========================================================================
 echo [1] Run in Local Development Mode (Python .venv + Local MongoDB)
 echo [2] Run in Production Container Mode (Docker Compose Containers)
@@ -27,16 +27,16 @@ if "%CHOICE%"=="2" (
         exit /b 1
     )
     
-    echo [INFO] Booting Farmer's Hub services via Docker Compose...
+    echo [INFO] Booting Farmer's Hub services via Docker Compose (with Nginx Web Server)...
     docker-compose up --build -d
     
     echo [INFO] Waiting 5 seconds for containers to initialize...
     ping 127.0.0.1 -n 6 >nul
     
-    start "" "http://127.0.0.1:8000/dashboard"
+    start "" "http://localhost"
     
     echo ========================================================================
-    echo ✅ Farmer's Hub is live in Docker. Dashboard opened successfully.
+    echo ✅ Farmer's Hub is live on Local Host via Nginx (http://localhost).
     echo ========================================================================
     pause
     exit /b 0
