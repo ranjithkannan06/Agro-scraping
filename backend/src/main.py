@@ -110,9 +110,8 @@ async def websocket_endpoint(websocket: WebSocket):
         manager.disconnect(websocket)
 
 # ---------------------------------------------------------------------------
-# Web dashboard — served as a static file
-# Looks for the file relative to the source tree first (local dev),
-# then falls back to the Docker image path (/app/web_dashboard/index.html).
+# Web dashboard — served as local web server home page
+# Serves index.html on root (/) and (/dashboard)
 # ---------------------------------------------------------------------------
 _local_dashboard = os.path.abspath(
     os.path.join(os.path.dirname(__file__), "..", "..", "web_dashboard", "index.html")
@@ -120,17 +119,13 @@ _local_dashboard = os.path.abspath(
 DASHBOARD_PATH: str = _local_dashboard if os.path.exists(_local_dashboard) else "/app/web_dashboard/index.html"
 
 
+@app.get("/", tags=["ui"])
 @app.get("/dashboard", tags=["ui"])
 async def serve_dashboard():
-    """Serve the single-page web dashboard."""
+    """Serve the single-page web dashboard as the home page."""
     if not os.path.exists(DASHBOARD_PATH):
         return JSONResponse(
             {"detail": "Dashboard file not found. Check COPY in Dockerfile."},
             status_code=404,
         )
     return FileResponse(DASHBOARD_PATH)
-
-
-@app.get("/", tags=["ops"])
-async def root():
-    return {"message": "HarvestHub API is running", "dashboard": "/dashboard", "health": "/health", "docs": "/docs"}

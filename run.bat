@@ -132,10 +132,10 @@ start "Athanur Scraper" /min cmd /k "cd /d %PROJECT_ROOT% && python scraper/src/
 ping 127.0.0.1 -n 3 >nul
 
 :: 8. Open Web Dashboard in default browser
-echo [INFO] Loading premium dashboard in your browser...
-start "" "http://127.0.0.1:8000/dashboard"
+echo [INFO] Loading dashboard from local HTTP web server...
+start "" "http://127.0.0.1:8000"
 
 echo ========================================================================
-echo ✅ Athanur Agro is live on Local Host. Dashboard opened successfully.
+echo ✅ Farmer's Hub is live as a Local HTTP Web Server (http://127.0.0.1:8000)
 echo ========================================================================
 pause
