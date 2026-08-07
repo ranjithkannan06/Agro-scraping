@@ -158,6 +158,21 @@ def handle_categories(records):
     return sorted({r["category"] for r in records if r["category"]})
 
 
+def handle_districts_stats(records):
+    """Return coverage statistics for the dashboard modal."""
+    districts = sorted({r["district"] for r in records if r.get("district")})
+    last_updated = max((r.get("date_scraped", "") for r in records if r.get("date_scraped")), default=None)
+    if last_updated and len(last_updated) == 10:
+        last_updated += "T00:00:00"
+    return {
+        "status": "Live" if len(records) > 0 else "Empty",
+        "count": len(districts),
+        "districts": districts,
+        "total_records": len(records),
+        "last_updated": last_updated,
+    }
+
+
 # --------------------------------------------------------------------------
 # Vercel handler entrypoint
 # --------------------------------------------------------------------------
@@ -191,6 +206,10 @@ class handler(BaseHTTPRequestHandler):
             self._json(200, {"status": "success", "page": page,
                              "count": len(data), "total": total, "data": data})
 
+        elif path == "/api/districts/stats":
+            data = handle_districts_stats(records)
+            self._json(200, data)
+
         elif path == "/api/districts/today":
             data = handle_districts(records, today_only=True)
             self._json(200, {"status": "success", "count": len(data), "data": data})
@@ -202,6 +221,7 @@ class handler(BaseHTTPRequestHandler):
         elif path == "/api/categories":
             data = handle_categories(records)
             self._json(200, {"status": "success", "count": len(data), "data": data})
+
 
         elif path in ("/api/health", "/api"):
             self._json(200, {"status": "ok", "source": "google_sheets",
