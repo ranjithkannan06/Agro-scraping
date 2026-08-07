@@ -74,6 +74,8 @@ async def trigger_notifications(
     x_internal_token: Optional[str] = Header(default=None),
 ):
     _verify_internal_token(x_internal_token)
+    global _latest_cache
+    _latest_cache["data"] = None  # Invalidate cache on new scraped records
     try:
         db = request.app.mongodb
         from services.notification_service import notify_price_changes
@@ -98,6 +100,8 @@ async def trigger_broadcast(
 ):
     """Called by the scraper after saving new data. Broadcasts to all connected dashboard clients."""
     _verify_internal_token(x_internal_token)
+    global _latest_cache
+    _latest_cache["data"] = None  # Invalidate cache on new scraped records
     try:
         from services.websocket_manager import manager
         await manager.broadcast_scraper_update(data.items)
@@ -138,9 +142,9 @@ async def get_prices(
         db = request.app.mongodb
         collection = db["market_prices"]
 
-        query: dict = {}
+        query = {}
         if category:
-            query["category"] = {"$regex": category, "$options": "i"}
+            query["category"] = {"$regex": f"^{category}$", "$options": "i"}
         if date:
             query["date_scraped"] = date
         if commodity:
@@ -189,22 +193,21 @@ async def get_prices(
 
 # ---------------------------------------------------------------------------
 # Latest prices — most recent record per (commodity, market) pair
-# In-memory TTL cache: result is cached for 30 minutes since the scraper
-# runs at most twice per day. This avoids repeated expensive aggregations.
+# In-memory TTL cache: 60s TTL so new data appears rapidly
 # ---------------------------------------------------------------------------
 _latest_cache: dict = {"data": None, "expires_at": 0.0}
-_LATEST_CACHE_TTL_SECONDS = 1800  # 30 minutes
+_LATEST_CACHE_TTL_SECONDS = 60  # 60 seconds (1 minute)
 
 
 @api_router.get("/prices/latest", summary="Latest price per commodity per market")
-async def get_latest_prices(request: Request):
+async def get_latest_prices(request: Request, refresh: bool = False):
     """
     Returns the most recent price record for every (commodity, market) pair.
-    Result is cached for 30 minutes to avoid repeated aggregation pipeline calls.
+    Result is cached for 60 seconds or invalidated on force refresh / new data.
     """
     import time
     now = time.monotonic()
-    if _latest_cache["data"] is not None and now < _latest_cache["expires_at"]:
+    if not refresh and _latest_cache["data"] is not None and now < _latest_cache["expires_at"]:
         return {"status": "success", "cached": True, "data": _latest_cache["data"]}
 
     try:

@@ -35,39 +35,22 @@ import gc
 # ---------------------------------------------------------------------------
 # Adaptive memory throttle (Triggers pause at 95% RAM, resumes under 88%)
 # ---------------------------------------------------------------------------
-_RAM_HIGH_WATERMARK = float(os.getenv("SCRAPER_RAM_HIGH_PCT", "95"))  # pause above 95%
-_RAM_LOW_WATERMARK  = float(os.getenv("SCRAPER_RAM_LOW_PCT",  "88"))  # resume below 88%
-_RAM_POLL_INTERVAL  = 5  # check every 5 seconds while paused
+_RAM_HIGH_WATERMARK = float(os.getenv("SCRAPER_RAM_HIGH_PCT", "98"))  # pause above 98%
+_RAM_LOW_WATERMARK  = float(os.getenv("SCRAPER_RAM_LOW_PCT",  "95"))  # resume below 95%
+_RAM_POLL_INTERVAL  = 2  # check every 2 seconds while paused
 
 
-async def _wait_for_memory(timeout_seconds: int = 120) -> None:
-    """Block until system RAM is below the low watermark, with a hard timeout.
-
-    If RAM doesn't recover within `timeout_seconds`, we log a warning and
-    proceed anyway — this avoids a permanent deadlock when open browser tabs
-    prevent RAM from dropping.
-    """
-    if not _PSUTIL_AVAILABLE:
+async def _wait_for_memory(timeout_seconds: int = 5) -> None:
+    """Block briefly if RAM is near capacity, with a short 5s safety timeout."""
+    if not _PSUTIL_AVAILABLE or os.getenv("DISABLE_RAM_THROTTLE", "").lower() == "true":
         return
     ram = _psutil.virtual_memory().percent
     if ram < _RAM_HIGH_WATERMARK:
-        return  # fast path — no waiting needed
-    logger.warning(
-        "RAM at %.1f%% (>= %.0f%% threshold). Pausing tab launches until RAM drops below %.0f%% (max wait: %ds).",
-        ram, _RAM_HIGH_WATERMARK, _RAM_LOW_WATERMARK, timeout_seconds,
-    )
+        return  # fast path
+    logger.warning("RAM at %.1f%%. Pausing tab launch briefly (max wait: %ds)...", ram, timeout_seconds)
     gc.collect()
-    waited = 0
-    while waited < timeout_seconds:
-        await asyncio.sleep(_RAM_POLL_INTERVAL)
-        gc.collect()
-        waited += _RAM_POLL_INTERVAL
-        ram = _psutil.virtual_memory().percent
-        if ram < _RAM_LOW_WATERMARK:
-            logger.info("RAM recovered to %.1f%%. Resuming scraping tasks.", ram)
-            return
-        logger.warning("RAM still at %.1f%% (%ds waited).", ram, waited)
-    logger.warning("RAM wait timed out after %ds. Proceeding despite high memory pressure.", timeout_seconds)
+    await asyncio.sleep(timeout_seconds)
+
 
 from config.constants import VAYAL_CATEGORIES, VAYAL_USER_AGENTS
 from parser.extractor import (
@@ -87,32 +70,30 @@ from parser.extractor import (
 
 
 async def _wait_for_dropdowns(page, max_wait_ms: int = 15000) -> bool:
-    """Wait until both Category and District dropdowns have at least 2 options.
+    """Wait until the Category dropdown has populated with options.
 
-    The Vayal Agro page loads dropdown options via AJAX after the initial HTML.
-    A fixed sleep is unreliable — this polls until the options actually appear
-    or the timeout expires.
+    Vayal Agro loads Category options via AJAX after page load. District options
+    populate dynamically AFTER a Category is selected.
     """
     poll_interval = 500
     elapsed = 0
     while elapsed < max_wait_ms:
         try:
-            opt_counts = await page.evaluate("""() => {
+            cat_count = await page.evaluate("""() => {
                 const selects = Array.from(document.querySelectorAll('select'));
                 const cat = selects.find(s => s.options[0]?.text.toLowerCase().includes('category'));
-                const dist = selects.find(s => s.options[0]?.text.toLowerCase().includes('district'));
-                return {cat: cat ? cat.options.length : 0, dist: dist ? dist.options.length : 0};
+                return cat ? cat.options.length : 0;
             }""")
-            if opt_counts.get("cat", 0) >= 2 and opt_counts.get("dist", 0) >= 2:
-                logger.info("Dropdowns ready: category=%d options, district=%d options",
-                            opt_counts["cat"], opt_counts["dist"])
+            if cat_count >= 2:
+                logger.info("Category dropdown ready with %d options.", cat_count)
                 return True
         except Exception:
             pass
         await page.wait_for_timeout(poll_interval)
         elapsed += poll_interval
-    logger.warning("Dropdowns did not populate within %dms — page may be slow or structure changed.", max_wait_ms)
+    logger.warning("Category dropdown did not populate within %dms.", max_wait_ms)
     return False
+
 
 
 async def scrape_vayal_flowers(force=False, persist=None, source_url=None, concurrent_tabs=3):
