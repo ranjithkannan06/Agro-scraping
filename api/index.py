@@ -1,14 +1,218 @@
+"""
+Vercel Serverless Function: Read market price data directly from Google Sheets.
+This is the Sheets → Dashboard bridge — no MongoDB required on Vercel.
+"""
+import json
 import os
-import sys
+import re
+from http.server import BaseHTTPRequestHandler
+from urllib.parse import urlparse, parse_qs
 
-# Add backend/src to sys.path for FastAPI app imports
-_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_backend_src = os.path.join(_root, "backend", "src")
+# --------------------------------------------------------------------------
+# Google Sheets reader using service account credentials
+# --------------------------------------------------------------------------
 
-for _path in [_backend_src, _root]:
-    if _path not in sys.path:
-        sys.path.insert(0, _path)
+def _get_worksheet():
+    """Connect to Google Sheets and return the first worksheet."""
+    import gspread
+    from google.oauth2.service_account import Credentials
 
-from main import app  # noqa: E402
+    # Credentials from environment variable (set in Vercel dashboard)
+    sa_json = os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON")
+    sheet_id = os.getenv("GOOGLE_SHEET_ID", "1hDprDhojdV0ZNjqWA4EXuFA64Ix13UEqBYs59ThpzVM")
 
-handler = app
+    if not sa_json:
+        raise RuntimeError("GOOGLE_SERVICE_ACCOUNT_JSON env var not set")
+
+    creds_dict = json.loads(sa_json)
+    scopes = [
+        "https://www.googleapis.com/auth/spreadsheets.readonly",
+        "https://www.googleapis.com/auth/drive.readonly",
+    ]
+    credentials = Credentials.from_service_account_info(creds_dict, scopes=scopes)
+    client = gspread.authorize(credentials)
+    return client.open_by_key(sheet_id).sheet1
+
+
+def _parse_price(val):
+    """Convert a price string like '120' or '' to int or None."""
+    if not val:
+        return None
+    try:
+        return int(float(str(val).strip()))
+    except (ValueError, TypeError):
+        return None
+
+
+def _sheet_rows_to_records(rows):
+    """Convert sheet rows [header + data] to list of dicts."""
+    if not rows or len(rows) < 2:
+        return []
+
+    header = rows[0]
+    col = {h.strip().lower().replace(" ", "_"): i for i, h in enumerate(header)}
+
+    records = []
+    for row in rows[1:]:
+        def g(key, default=""):
+            idx = col.get(key)
+            return row[idx].strip() if idx is not None and idx < len(row) else default
+
+        price_modal = _parse_price(g("modal_price")) or _parse_price(g("min_price")) or 0
+        records.append({
+            "date_scraped":   g("date_scraped"),
+            "category":       g("category"),
+            "commodity_name": g("commodity_name") or g("commodity_na"),
+            "market_name":    g("market_name"),
+            "district":       g("district"),
+            "price":          price_modal,
+            "price_min":      _parse_price(g("min_price")),
+            "price_max":      _parse_price(g("max_price")),
+            "price_modal":    price_modal,
+            "unit":           g("unit", "Kg"),
+            "source_url":     g("source_url"),
+        })
+    return records
+
+
+# --------------------------------------------------------------------------
+# Simple in-process cache (persists across warm invocations on Vercel)
+# --------------------------------------------------------------------------
+_cache = {"records": None, "ts": 0}
+_CACHE_TTL = 300  # 5 minutes
+
+
+def _get_records(force=False):
+    import time
+    now = time.monotonic()
+    if not force and _cache["records"] is not None and (now - _cache["ts"]) < _CACHE_TTL:
+        return _cache["records"], True  # (records, cached)
+    ws = _get_worksheet()
+    rows = ws.get_all_values()
+    records = _sheet_rows_to_records(rows)
+    _cache["records"] = records
+    _cache["ts"] = now
+    return records, False
+
+
+# --------------------------------------------------------------------------
+# Route handlers
+# --------------------------------------------------------------------------
+
+def handle_prices_latest(records):
+    """Return the most recent record per (commodity, market) pair."""
+    seen = {}
+    for r in records:
+        key = (r["commodity_name"], r["market_name"])
+        if key not in seen:
+            seen[key] = r
+    return sorted(seen.values(), key=lambda x: x.get("date_scraped", ""), reverse=True)
+
+
+def handle_prices(records, params):
+    """Return filtered + paginated records."""
+    category = params.get("category", [None])[0]
+    district  = params.get("district",  [None])[0]
+    commodity = params.get("commodity", [None])[0]
+    date      = params.get("date",      [None])[0]
+    page      = int(params.get("page",      ["1"])[0])
+    page_size = int(params.get("page_size", ["100"])[0])
+    page_size = max(1, min(page_size, 500))
+
+    filtered = records
+    if category:
+        filtered = [r for r in filtered if r["category"].lower() == category.lower()]
+    if district:
+        pat = re.compile(district, re.IGNORECASE)
+        filtered = [r for r in filtered if pat.search(r["district"]) or pat.search(r["market_name"])]
+    if commodity:
+        pat = re.compile(commodity, re.IGNORECASE)
+        filtered = [r for r in filtered if pat.search(r["commodity_name"])]
+    if date:
+        filtered = [r for r in filtered if r["date_scraped"] == date]
+
+    filtered.sort(key=lambda x: x.get("date_scraped", ""), reverse=True)
+    start = (page - 1) * page_size
+    page_data = filtered[start: start + page_size]
+    return page_data, len(filtered)
+
+
+def handle_districts(records, today_only=False):
+    """Return sorted list of unique districts."""
+    if today_only:
+        from datetime import date
+        today = date.today().isoformat()
+        districts = {r["district"] for r in records if r["date_scraped"] == today and r["district"]}
+    else:
+        districts = {r["district"] for r in records if r["district"]}
+    return sorted(districts)
+
+
+def handle_categories(records):
+    """Return sorted list of unique categories."""
+    return sorted({r["category"] for r in records if r["category"]})
+
+
+# --------------------------------------------------------------------------
+# Vercel handler entrypoint
+# --------------------------------------------------------------------------
+
+class handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        path   = parsed.path.rstrip("/")
+        params = parse_qs(parsed.query)
+        force  = params.get("refresh", [""])[0].lower() in ("1", "true")
+
+        try:
+            records, cached = _get_records(force=force)
+        except Exception as exc:
+            self._json(500, {"status": "error", "detail": str(exc)})
+            return
+
+        # ---- Route dispatch ----
+        if path == "/api/prices/latest":
+            data = handle_prices_latest(records)
+            self._json(200, {"status": "success", "cached": cached,
+                             "count": len(data), "data": data})
+
+        elif path == "/api/prices":
+            data, total = handle_prices(records, params)
+            if not data:
+                self._json(404, {"status": "error",
+                                 "detail": "No price records found matching the requested filters."})
+                return
+            page = int(params.get("page", ["1"])[0])
+            self._json(200, {"status": "success", "page": page,
+                             "count": len(data), "total": total, "data": data})
+
+        elif path == "/api/districts/today":
+            data = handle_districts(records, today_only=True)
+            self._json(200, {"status": "success", "count": len(data), "data": data})
+
+        elif path == "/api/districts":
+            data = handle_districts(records)
+            self._json(200, {"status": "success", "count": len(data), "data": data})
+
+        elif path == "/api/categories":
+            data = handle_categories(records)
+            self._json(200, {"status": "success", "count": len(data), "data": data})
+
+        elif path in ("/api/health", "/api"):
+            self._json(200, {"status": "ok", "source": "google_sheets",
+                             "total_records": len(records), "cached": cached})
+
+        else:
+            self._json(404, {"status": "error", "detail": f"Unknown route: {path}"})
+
+    def _json(self, code, body):
+        payload = json.dumps(body, default=str).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def log_message(self, fmt, *args):
+        pass  # suppress request logs
