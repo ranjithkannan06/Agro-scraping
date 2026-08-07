@@ -61,10 +61,11 @@ def _sheet_rows_to_records(rows):
         price_modal = _parse_price(g("modal_price")) or _parse_price(g("min_price")) or 0
         records.append({
             "date_scraped":   g("date_scraped"),
+            "scraped_at":     g("date_scraped") + "T00:00:00",  # ISO format for dashboard
             "category":       g("category"),
             "commodity_name": g("commodity_name") or g("commodity_na"),
             "market_name":    g("market_name"),
-            "district":       g("district"),
+            "district":       g("district") or g("market_name"),  # fallback to market if district missing
             "price":          price_modal,
             "price_min":      _parse_price(g("min_price")),
             "price_max":      _parse_price(g("max_price")),
