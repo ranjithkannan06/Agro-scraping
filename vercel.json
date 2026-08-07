@@ -1,0 +1,25 @@
+{
+  "functions": {
+    "api/index.py": {
+      "maxDuration": 15
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": "/api/index.py"
+    },
+    {
+      "source": "/ws/(.*)",
+      "destination": "/api/index.py"
+    },
+    {
+      "source": "/",
+      "destination": "/web_dashboard/index.html"
+    },
+    {
+      "source": "/(.*)",
+      "destination": "/web_dashboard/$1"
+    }
+  ]
+}
