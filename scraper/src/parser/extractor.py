@@ -24,7 +24,7 @@ async def robust_action(page, action_type: str, target: str, *args, max_retries:
         try:
             await asyncio.sleep(get_random_delay())
             if action_type == "goto":
-                return await page.goto(target, wait_until="networkidle", timeout=45000)
+                return await page.goto(target, wait_until="domcontentloaded", timeout=45000)
 
             if action_type == "click":
                 await page.click(target, timeout=15000, *args, **kwargs)

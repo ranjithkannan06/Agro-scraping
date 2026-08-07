@@ -127,8 +127,14 @@ async def scrape_vayal_flowers(force=False, persist=None, source_url=None, concu
             base_url = source_url or os.getenv("SCRAPER_SOURCE_URL", "https://vayalagro.com/market-price")
             seen_hrefs = set()
 
-            await robust_action(page, "goto", base_url)
-            # Wait up to 15 seconds for AJAX dropdowns to populate with options
+            # Navigate to main page with networkidle to ensure AJAX dropdowns load
+            try:
+                await page.goto(base_url, wait_until="networkidle", timeout=30000)
+            except Exception:
+                # Fallback: domcontentloaded + extra wait
+                await page.goto(base_url, wait_until="domcontentloaded", timeout=30000)
+                await page.wait_for_timeout(3000)
+            # Wait until Category dropdown has options
             await _wait_for_dropdowns(page)
 
             direct_records = await _collect_direct_links(context, page, tab_semaphore, seen_hrefs, scraped_today_keys, force)
@@ -177,7 +183,11 @@ async def _collect_form_results(context, page, semaphore: asyncio.Semaphore, bas
     logger.info("Starting dropdown form traversal mode.")
     records = []
 
-    await robust_action(page, "goto", base_url)
+    try:
+        await page.goto(base_url, wait_until="networkidle", timeout=30000)
+    except Exception:
+        await page.goto(base_url, wait_until="domcontentloaded", timeout=30000)
+        await page.wait_for_timeout(3000)
     await _wait_for_dropdowns(page)
     if not await selectors_are_online(page):
         logger.info("Dynamic search form dropdowns are offline. Form traversal skipped.")
