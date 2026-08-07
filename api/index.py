@@ -144,9 +144,13 @@ def handle_districts(records, today_only=False):
         from datetime import date
         today = date.today().isoformat()
         districts = {r["district"] for r in records if r["date_scraped"] == today and r["district"]}
+        if not districts and records:
+            latest_date = max(r.get("date_scraped", "") for r in records if r.get("date_scraped"))
+            districts = {r["district"] for r in records if r["date_scraped"] == latest_date and r["district"]}
     else:
         districts = {r["district"] for r in records if r["district"]}
     return sorted(districts)
+
 
 
 def handle_categories(records):

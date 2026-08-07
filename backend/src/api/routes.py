@@ -313,7 +313,18 @@ async def get_districts_today(request: Request, date: Optional[str] = None):
             {"date_scraped": date, "$or": [{"district": None}, {"district": ""}]},
         )
         combined = sorted({d for d in districts if d} | {m for m in markets if m})
+        if not combined:
+            latest_doc = await collection.find_one({}, sort=[("date_scraped", -1)])
+            if latest_doc and "date_scraped" in latest_doc:
+                date = latest_doc["date_scraped"]
+                districts = await collection.distinct("district", {"date_scraped": date})
+                markets = await collection.distinct(
+                    "market_name",
+                    {"date_scraped": date, "$or": [{"district": None}, {"district": ""}]},
+                )
+                combined = sorted({d for d in districts if d} | {m for m in markets if m})
         return {"status": "success", "date": date, "count": len(combined), "data": combined}
+
     except Exception as e:
         logger.error("Error fetching today's districts: %s", e)
         return {"status": "error", "data": []}

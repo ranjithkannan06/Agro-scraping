@@ -804,14 +804,19 @@
         function getRelativeTimeSpan(isoString) {
             if (!isoString) return { text: "Unknown", colorClass: "text-slate-400 bg-slate-100" };
             
-            const scrapedDate = new Date(isoString);
+            let dateStr = String(isoString).trim();
+            if (dateStr.length === 10 && dateStr.includes('-')) {
+                dateStr += 'T00:00:00';
+            }
+            const scrapedDate = new Date(dateStr);
             const now = new Date();
             const diffMs = now - scrapedDate;
             const diffMin = Math.floor(diffMs / 60000);
             
             if (isNaN(scrapedDate.getTime())) {
-                return { text: "Invalid date", colorClass: "text-slate-400 bg-slate-100" };
+                return { text: "Date: " + isoString, colorClass: "text-slate-500 bg-slate-100 border-slate-200" };
             }
+
             
             if (diffMin < 1) {
                 return { text: "Last updated: Just now", colorClass: "text-emerald-700 bg-emerald-50 border-emerald-100" };
@@ -901,7 +906,8 @@
                 const cardId = `card-${Math.random().toString(36).substr(2, 9)}`;
                 const commId = `${cardId}-comm`;
                 const marketId = `${cardId}-market`;
-                const timeSpan = getRelativeTimeSpan(p.scraped_at);
+                const timeSpan = getRelativeTimeSpan(p.scraped_at || p.date_scraped);
+
                 const histBtnText = currentLang === 'ta' ? '📈 வரலாறு காண்க' : '📈 Price History';
                 const priceVal = p.price || p.price_modal;
 
