@@ -671,10 +671,16 @@
                     fetch(`${API_BASE}/districts/today`, { cache: 'no-store' })
                 ]);
 
-                // Populate dropdown with every known district
+                // Populate dropdown with deduplicated, normalized district names
                 const allData = await allRes.json();
                 if (allData.status === 'success' && allData.data.length > 0) {
-                    allData.data.sort().forEach(d => {
+                    const cleanSet = new Set();
+                    allData.data.forEach(d => {
+                        if (!d) return;
+                        const clean = d.trim().split(/\s+/).map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(' ');
+                        cleanSet.add(clean);
+                    });
+                    Array.from(cleanSet).sort().forEach(d => {
                         const opt = document.createElement('option');
                         opt.value = d; 
                         opt.textContent = currentLang === 'ta' ? getTamilText(d) : d;
@@ -682,6 +688,7 @@
                         districtInput.appendChild(opt);
                     });
                 }
+
 
                 // Update the "Districts Scraped" badge independently
                 const todayData = await todayRes.json();
@@ -1263,7 +1270,9 @@
                         document.getElementById('modalLastSync').textContent = 'Never';
                     }
 
+                    _lastKnownScrapedAt = data.last_updated || null;
                     allScrapedDistricts = data.districts || [];
+
                 }
             } catch (err) {
                 console.error("Failed to fetch database stats:", err);
@@ -1375,9 +1384,8 @@
             triggerWebSocketConnection();
 
             // 5. Start smart polling fallback — check for new data every 90 seconds
-            //    This ensures the dashboard refreshes even if a WS event is missed
-            _checkForNewData(); // seed the baseline timestamp immediately
             setInterval(_checkForNewData, 90000);
+
         });
 
     </script>

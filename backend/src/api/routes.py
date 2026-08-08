@@ -245,6 +245,12 @@ async def get_latest_prices(request: Request, refresh: bool = False):
         )
 
 
+def _clean_district(name: str) -> str:
+    if not name:
+        return ""
+    return " ".join(word.capitalize() for word in str(name).strip().split())
+
+
 # ---------------------------------------------------------------------------
 # Districts
 # ---------------------------------------------------------------------------
@@ -258,7 +264,8 @@ async def get_districts(request: Request):
         markets = await collection.distinct(
             "market_name", {"$or": [{"district": None}, {"district": ""}]}
         )
-        combined = sorted({d for d in districts if d} | {m for m in markets if m})
+        combined = sorted({_clean_district(d) for d in districts if d} | {_clean_district(m) for m in markets if m})
+        combined = [c for c in combined if c]
         return {"status": "success", "data": combined}
     except Exception as e:
         logger.error("Error fetching districts: %s", e)
@@ -277,7 +284,9 @@ async def get_districts_stats(request: Request):
         markets = await collection.distinct(
             "market_name", {"$or": [{"district": None}, {"district": ""}]}
         )
-        combined = sorted({d for d in districts if d} | {m for m in markets if m})
+        combined = sorted({_clean_district(d) for d in districts if d} | {_clean_district(m) for m in markets if m})
+        combined = [c for c in combined if c]
+
 
         latest_doc = await collection.find_one({}, sort=[("scraped_at", -1)])
         last_updated = (

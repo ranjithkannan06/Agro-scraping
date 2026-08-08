@@ -138,29 +138,35 @@ def handle_prices(records, params):
     return page_data, len(filtered)
 
 
+def _clean_district_name(d: str) -> str:
+    if not d:
+        return ""
+    return " ".join(word.capitalize() for word in str(d).strip().split())
+
+
 def handle_districts(records, today_only=False):
-    """Return sorted list of unique districts."""
+    """Return sorted list of unique normalized districts."""
     if today_only:
         from datetime import date
         today = date.today().isoformat()
-        districts = {r["district"] for r in records if r["date_scraped"] == today and r["district"]}
+        districts = {_clean_district_name(r["district"]) for r in records if r.get("date_scraped") == today and r.get("district")}
         if not districts and records:
             latest_date = max(r.get("date_scraped", "") for r in records if r.get("date_scraped"))
-            districts = {r["district"] for r in records if r["date_scraped"] == latest_date and r["district"]}
+            districts = {_clean_district_name(r["district"]) for r in records if r.get("date_scraped") == latest_date and r.get("district")}
     else:
-        districts = {r["district"] for r in records if r["district"]}
-    return sorted(districts)
-
+        districts = {_clean_district_name(r["district"]) for r in records if r.get("district")}
+    return sorted(d for d in districts if d)
 
 
 def handle_categories(records):
     """Return sorted list of unique categories."""
-    return sorted({r["category"] for r in records if r["category"]})
+    return sorted({r["category"].strip().title() for r in records if r.get("category")})
 
 
 def handle_districts_stats(records):
     """Return coverage statistics for the dashboard modal."""
-    districts = sorted({r["district"] for r in records if r.get("district")})
+    districts = sorted({_clean_district_name(r["district"]) for r in records if r.get("district")})
+    districts = [d for d in districts if d]
     last_updated = max((r.get("date_scraped", "") for r in records if r.get("date_scraped")), default=None)
     if last_updated and len(last_updated) == 10:
         last_updated += "T00:00:00"
@@ -171,6 +177,7 @@ def handle_districts_stats(records):
         "total_records": len(records),
         "last_updated": last_updated,
     }
+
 
 
 # --------------------------------------------------------------------------
