@@ -118,14 +118,16 @@ async def run_pipeline(force: bool = False) -> dict:
         )
         pipeline_logger.info("Dashboard datasets completed", extra={"extra_data": resources.delta()})
 
-        loaded_count = await repository.bulk_upsert(new_records, retries=settings.retry_attempts)
+        sync_records = transformed if force else new_records
+        loaded_count = await repository.bulk_upsert(sync_records, retries=settings.retry_attempts)
         sheets_result = GoogleSheetsSynchronizer(
             settings.google_sheet_id,
             settings.google_credentials_file,
             pipeline_logger,
-        ).sync(new_records)
+        ).sync(transformed)
 
-        await BackendNotifier(settings.backend_internal_url, pipeline_logger).publish(new_records)
+        await BackendNotifier(settings.backend_internal_url, pipeline_logger).publish(sync_records)
+
 
         summary = {
             "raw": len(raw_records),
