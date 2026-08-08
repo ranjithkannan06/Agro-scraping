@@ -147,7 +147,14 @@ def handle_prices(records, params):
 def _clean_district_name(d: str) -> str:
     if not d:
         return ""
-    return " ".join(word.capitalize() for word in str(d).strip().split())
+    cleaned = " ".join(word.capitalize() for word in str(d).strip().split())
+    return re.sub(r'(?i)\s+city$', '', cleaned).strip()
+
+
+def _clean_market_name(m: str) -> str:
+    if not m:
+        return ""
+    return " ".join(word.capitalize() for word in str(m).strip().split())
 
 
 def handle_districts(records, today_only=False):
@@ -170,16 +177,17 @@ def handle_markets(records, district=None):
         dist_clean = re.sub(r'(?i)\s+city$', '', district.strip()).lower()
         matched = set()
         for r in records:
-            r_dist = r.get("district", "").lower()
+            r_dist = _clean_district_name(r.get("district", "")).lower()
             r_mkt = r.get("market_name", "")
             r_mkt_lower = r_mkt.lower()
             if dist_clean in r_dist or dist_clean in r_mkt_lower:
                 if r_mkt:
-                    matched.add(_clean_district_name(r_mkt))
+                    matched.add(_clean_market_name(r_mkt))
         if matched:
             return sorted(matched)
-    markets = {_clean_district_name(r["market_name"]) for r in records if r.get("market_name")}
+    markets = {_clean_market_name(r["market_name"]) for r in records if r.get("market_name")}
     return sorted(m for m in markets if m)
+
 
 
 def handle_categories(records):

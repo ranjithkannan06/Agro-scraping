@@ -687,10 +687,12 @@
                     const cleanSet = new Set();
                     allData.data.forEach(d => {
                         if (!d) return;
-                        const clean = d.trim().split(/\s+/).map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(' ');
+                        let clean = d.trim().split(/\s+/).map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(' ');
+                        clean = clean.replace(/\s+City$/i, '');
                         cleanSet.add(clean);
                     });
                     Array.from(cleanSet).sort().forEach(d => {
+
                         const opt = document.createElement('option');
                         opt.value = d; 
                         opt.textContent = currentLang === 'ta' ? getTamilText(d) : d;

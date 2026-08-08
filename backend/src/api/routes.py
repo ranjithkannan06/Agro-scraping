@@ -252,7 +252,15 @@ async def get_latest_prices(request: Request, refresh: bool = False):
 def _clean_district(name: str) -> str:
     if not name:
         return ""
+    cleaned = " ".join(word.capitalize() for word in str(name).strip().split())
+    return re.sub(r'(?i)\s+city$', '', cleaned).strip()
+
+
+def _clean_market(name: str) -> str:
+    if not name:
+        return ""
     return " ".join(word.capitalize() for word in str(name).strip().split())
+
 
 
 # ---------------------------------------------------------------------------
@@ -362,13 +370,14 @@ async def get_markets(request: Request, district: Optional[str] = None):
                 ]
             }
             markets = await collection.distinct("market_name", query)
-            markets = sorted({_clean_district(m) for m in markets if m})
+            markets = sorted({_clean_market(m) for m in markets if m})
             if markets:
                 return {"status": "success", "data": markets}
 
         markets = await collection.distinct("market_name")
-        markets = sorted({_clean_district(m) for m in markets if m})
+        markets = sorted({_clean_market(m) for m in markets if m})
         return {"status": "success", "data": markets}
+
     except Exception as e:
         logger.error("Error fetching markets: %s", e)
         return {"status": "error", "data": []}
