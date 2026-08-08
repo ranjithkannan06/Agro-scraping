@@ -319,14 +319,18 @@
 
     <!-- History price Trend Modal -->
     <div id="chartModal" class="modal">
-        <div class="bg-white rounded-2xl p-6 sm:p-8 w-full max-w-3xl mx-4 relative shadow-2xl border border-slate-100 max-h-[95vh] overflow-y-auto">
-            <button onclick="closeModal()" class="absolute top-4 right-4 text-slate-400 hover:text-rose-500 text-2xl font-bold transition-colors leading-none">&times;</button>
+        <div class="bg-white rounded-2xl p-6 sm:p-8 w-full max-w-3xl mx-4 relative shadow-2xl border border-slate-100 max-h-[92vh] flex flex-col">
+            <!-- Close Button -->
+            <button onclick="closeModal()" class="absolute top-4 right-4 text-slate-400 hover:text-rose-500 text-2xl font-bold transition-colors leading-none z-10">&times;</button>
             
-            <h3 class="text-xl font-extrabold text-slate-950 mb-1">Price History Analysis</h3>
-            <p class="text-xs text-slate-400 font-medium mb-4 uppercase tracking-wider"><span id="modalCommodityName"></span> • <span id="modalMarketName"></span></p>
+            <!-- Header -->
+            <div class="mb-3">
+                <h3 class="text-xl font-extrabold text-slate-950 mb-0.5">Price History Analysis</h3>
+                <p class="text-xs text-slate-400 font-medium uppercase tracking-wider"><span id="modalCommodityName"></span> • <span id="modalMarketName"></span></p>
+            </div>
 
-            <!-- Current Rate & Show All History Toggle -->
-            <div class="mb-5 flex flex-wrap items-center justify-between gap-4 bg-slate-50 border border-slate-100 p-4 rounded-xl">
+            <!-- Current Rate & Show All History Toggle Bar -->
+            <div class="mb-4 flex flex-wrap items-center justify-between gap-4 bg-slate-50 border border-slate-100 p-3.5 rounded-xl">
                 <div>
                     <span class="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">Current Modal Rate</span>
                     <p class="text-emerald-700 font-extrabold text-2xl mt-0.5" id="modalPrice">₹0</p>
@@ -338,28 +342,71 @@
                 </label>
             </div>
 
-            <!-- Time Range Filter Buttons -->
-            <div id="rangeButtonsContainer" class="flex flex-wrap items-center gap-1.5 mb-5 p-1.5 bg-slate-100/80 rounded-xl">
-                <button onclick="setHistoryRange('1D')" id="btnRange1D" class="range-btn flex-1 min-w-[42px] py-1.5 px-3 text-xs font-bold rounded-lg transition-all text-slate-600 hover:bg-white">1D</button>
-                <button onclick="setHistoryRange('1W')" id="btnRange1W" class="range-btn flex-1 min-w-[42px] py-1.5 px-3 text-xs font-bold rounded-lg transition-all text-slate-600 hover:bg-white">1W</button>
-                <button onclick="setHistoryRange('1M')" id="btnRange1M" class="range-btn flex-1 min-w-[42px] py-1.5 px-3 text-xs font-bold rounded-lg transition-all text-emerald-700 bg-white shadow-sm">1M</button>
-                <button onclick="setHistoryRange('3M')" id="btnRange3M" class="range-btn flex-1 min-w-[42px] py-1.5 px-3 text-xs font-bold rounded-lg transition-all text-slate-600 hover:bg-white">3M</button>
-                <button onclick="setHistoryRange('6M')" id="btnRange6M" class="range-btn flex-1 min-w-[42px] py-1.5 px-3 text-xs font-bold rounded-lg transition-all text-slate-600 hover:bg-white">6M</button>
-                <button onclick="setHistoryRange('1Y')" id="btnRange1Y" class="range-btn flex-1 min-w-[42px] py-1.5 px-3 text-xs font-bold rounded-lg transition-all text-slate-600 hover:bg-white">1Y</button>
-                <button onclick="setHistoryRange('ALL')" id="btnRangeALL" class="range-btn flex-1 min-w-[42px] py-1.5 px-3 text-xs font-bold rounded-lg transition-all text-slate-600 hover:bg-white">ALL</button>
-            </div>
-
-            <!-- Canvas & Empty Overlay -->
-            <div class="w-full h-[320px] relative">
-                <div id="chartEmptyState" class="hidden absolute inset-0 bg-slate-50 rounded-xl flex flex-col items-center justify-center p-6 text-center z-10 border border-slate-100">
-                    <span class="text-3xl mb-2">📉</span>
-                    <h4 class="text-sm font-bold text-slate-700 mb-1" id="chartEmptyTitle">No price history available</h4>
-                    <p class="text-xs text-slate-400 max-w-xs" id="chartEmptySubtitle">No historical rate records exist for the selected time period.</p>
+            <!-- Scrollable Modal Body -->
+            <div class="flex-1 overflow-y-auto pr-1 space-y-4">
+                <!-- Time Range Filter Buttons -->
+                <div id="rangeButtonsContainer" class="flex flex-wrap items-center gap-1.5 p-1.5 bg-slate-100/80 rounded-xl">
+                    <button onclick="setHistoryRange('1D')" id="btnRange1D" class="range-btn flex-1 min-w-[42px] py-1.5 px-3 text-xs font-bold rounded-lg transition-all text-slate-600 hover:bg-white">1D</button>
+                    <button onclick="setHistoryRange('1W')" id="btnRange1W" class="range-btn flex-1 min-w-[42px] py-1.5 px-3 text-xs font-bold rounded-lg transition-all text-slate-600 hover:bg-white">1W</button>
+                    <button onclick="setHistoryRange('1M')" id="btnRange1M" class="range-btn flex-1 min-w-[42px] py-1.5 px-3 text-xs font-bold rounded-lg transition-all text-emerald-700 bg-white shadow-sm">1M</button>
+                    <button onclick="setHistoryRange('3M')" id="btnRange3M" class="range-btn flex-1 min-w-[42px] py-1.5 px-3 text-xs font-bold rounded-lg transition-all text-slate-600 hover:bg-white">3M</button>
+                    <button onclick="setHistoryRange('6M')" id="btnRange6M" class="range-btn flex-1 min-w-[42px] py-1.5 px-3 text-xs font-bold rounded-lg transition-all text-slate-600 hover:bg-white">6M</button>
+                    <button onclick="setHistoryRange('1Y')" id="btnRange1Y" class="range-btn flex-1 min-w-[42px] py-1.5 px-3 text-xs font-bold rounded-lg transition-all text-slate-600 hover:bg-white">1Y</button>
+                    <button onclick="setHistoryRange('ALL')" id="btnRangeALL" class="range-btn flex-1 min-w-[42px] py-1.5 px-3 text-xs font-bold rounded-lg transition-all text-slate-600 hover:bg-white">ALL</button>
                 </div>
-                <canvas id="historyChart"></canvas>
+
+                <!-- Canvas & Empty Overlay for Chart -->
+                <div class="w-full h-[260px] relative">
+                    <div id="chartEmptyState" class="hidden absolute inset-0 bg-slate-50 rounded-xl flex flex-col items-center justify-center p-6 text-center z-10 border border-slate-100">
+                        <span class="text-3xl mb-2">📉</span>
+                        <h4 class="text-sm font-bold text-slate-700 mb-1" id="chartEmptyTitle">No price history available</h4>
+                        <p class="text-xs text-slate-400 max-w-xs" id="chartEmptySubtitle">No historical rate records exist for the selected time period.</p>
+                    </div>
+                    <canvas id="historyChart"></canvas>
+                </div>
+
+                <!-- Price History Complete Table Section (Revealed when Show All History is ON) -->
+                <div id="historyTableSection" class="hidden pt-4 border-t border-slate-100">
+                    <div class="flex items-center justify-between mb-3">
+                        <div class="flex items-center gap-2">
+                            <span class="text-base">📋</span>
+                            <h4 class="text-xs font-extrabold text-slate-900 uppercase tracking-wider">Complete Price History</h4>
+                        </div>
+                        <span id="historyTableCount" class="text-xs font-bold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-md border border-emerald-100">0 records</span>
+                    </div>
+
+                    <!-- Table Loading Skeleton -->
+                    <div id="historyTableLoading" class="hidden py-8 text-center text-slate-400 text-xs font-semibold">
+                        <div class="inline-block animate-spin text-xl mb-2">⏳</div>
+                        <p>Loading complete price history...</p>
+                    </div>
+
+                    <!-- Scrollable History Table Container -->
+                    <div id="historyTableContainer" class="border border-slate-100 rounded-xl overflow-hidden shadow-sm max-h-60 overflow-y-auto">
+                        <table class="w-full text-left border-collapse text-xs">
+                            <thead class="bg-slate-50 border-b border-slate-100 text-slate-500 uppercase tracking-wider text-[10px] font-bold sticky top-0 bg-slate-50 z-10">
+                                <tr>
+                                    <th class="py-2.5 px-4">Date</th>
+                                    <th class="py-2.5 px-4">Time</th>
+                                    <th class="py-2.5 px-4">Price Rate</th>
+                                    <th class="py-2.5 px-4">Market / Location</th>
+                                </tr>
+                            </thead>
+                            <tbody id="historyTableBody" class="divide-y divide-slate-100 text-slate-700 font-medium">
+                                <!-- Rows populated dynamically -->
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- History Table Empty State -->
+                    <div id="historyTableEmpty" class="hidden py-8 text-center text-slate-400 text-xs font-semibold bg-slate-50 rounded-xl border border-slate-100">
+                        <p>No price history available.</p>
+                    </div>
+                </div>
             </div>
         </div>
     </div>
+
 
 
     <!-- Database Status Modal -->
@@ -1198,14 +1245,79 @@
             updateChartDisplay();
         }
 
-        function onHistoryToggleChange() {
-            const isShowAll = document.getElementById('showAllHistoryToggle').checked;
-            const container = document.getElementById('rangeButtonsContainer');
-            if (isShowAll) {
-                container.classList.add('opacity-40', 'pointer-events-none');
-            } else {
-                container.classList.remove('opacity-40', 'pointer-events-none');
+        function formatTimeFromTimestamp(scrapedAt) {
+            if (!scrapedAt) return "10:00 AM";
+            try {
+                const d = new Date(scrapedAt);
+                if (isNaN(d.getTime())) return "10:00 AM";
+                return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true });
+            } catch(e) {
+                return "10:00 AM";
             }
+        }
+
+        function formatDateFormatted(dateStr) {
+            if (!dateStr) return "-";
+            try {
+                const parts = dateStr.split('-');
+                if (parts.length === 3) {
+                    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+                    const monthIdx = parseInt(parts[1], 10) - 1;
+                    const monthName = months[monthIdx] || parts[1];
+                    return `${parts[2]} ${monthName} ${parts[0]}`;
+                }
+                return dateStr;
+            } catch(e) {
+                return dateStr;
+            }
+        }
+
+        function renderHistoryTable(records) {
+            const tableBody = document.getElementById('historyTableBody');
+            const countBadge = document.getElementById('historyTableCount');
+            const emptyState = document.getElementById('historyTableEmpty');
+            const tableContainer = document.getElementById('historyTableContainer');
+            
+            if (!records || records.length === 0) {
+                tableContainer.classList.add('hidden');
+                emptyState.classList.remove('hidden');
+                countBadge.textContent = "0 records";
+                return;
+            }
+
+            emptyState.classList.add('hidden');
+            tableContainer.classList.remove('hidden');
+            countBadge.textContent = `${records.length} records`;
+
+            // Sort Newest -> Oldest (descending)
+            const sortedRecords = [...records].sort((a, b) => {
+                const dateA = a.date_scraped || '';
+                const dateB = b.date_scraped || '';
+                return dateB.localeCompare(dateA);
+            });
+
+            let html = '';
+            sortedRecords.forEach(r => {
+                const formattedDate = formatDateFormatted(r.date_scraped);
+                const formattedTime = formatTimeFromTimestamp(r.scraped_at || r.created_at);
+                const price = r.price || r.price_modal || 0;
+                const unit = r.unit || 'Kg';
+                const market = r.market_name || r.city || r.district || 'Local Market';
+                const districtStr = r.district && r.district !== market ? ` (${r.district})` : '';
+
+                html += `
+                    <tr class="hover:bg-emerald-50/50 transition-colors">
+                        <td class="py-2.5 px-4 font-bold text-slate-800">${formattedDate}</td>
+                        <td class="py-2.5 px-4 text-slate-500 font-semibold">${formattedTime}</td>
+                        <td class="py-2.5 px-4 font-extrabold text-emerald-700">₹${price} <span class="text-[10px] font-medium text-slate-400">/ ${unit}</span></td>
+                        <td class="py-2.5 px-4 text-slate-600 font-medium">${market}${districtStr}</td>
+                    </tr>
+                `;
+            });
+            tableBody.innerHTML = html;
+        }
+
+        function onHistoryToggleChange() {
             updateChartDisplay();
         }
 
@@ -1216,7 +1328,7 @@
             
             // Reset state
             document.getElementById('showAllHistoryToggle').checked = false;
-            document.getElementById('rangeButtonsContainer').classList.remove('opacity-40', 'pointer-events-none');
+            document.getElementById('historyTableSection').classList.add('hidden');
             currentActiveRange = '1M';
             setHistoryRange('1M');
             currentHistoryRawData = [];
@@ -1240,8 +1352,18 @@
 
         function updateChartDisplay() {
             const isShowAll = document.getElementById('showAllHistoryToggle').checked;
+            const tableSection = document.getElementById('historyTableSection');
             const emptyOverlay = document.getElementById('chartEmptyState');
             
+            // 1. History Table Display Logic (Shows Complete Available Dataset when ON)
+            if (isShowAll) {
+                tableSection.classList.remove('hidden');
+                renderHistoryTable(currentHistoryRawData);
+            } else {
+                tableSection.classList.add('hidden');
+            }
+
+            // 2. Chart Display Logic (Respects selected time range button)
             if (!currentHistoryRawData || currentHistoryRawData.length === 0) {
                 emptyOverlay.classList.remove('hidden');
                 document.getElementById('chartEmptyTitle').textContent = "No price history available";
@@ -1252,8 +1374,7 @@
 
             let filtered = [...currentHistoryRawData];
             
-            if (!isShowAll && currentActiveRange !== 'ALL') {
-                // Find latest date in dataset to use as reference anchor
+            if (currentActiveRange !== 'ALL') {
                 const dateTimes = filtered.map(f => new Date(f.date_scraped).getTime()).filter(t => !isNaN(t));
                 if (dateTimes.length > 0) {
                     const maxTime = Math.max(...dateTimes);
@@ -1272,6 +1393,7 @@
                     });
                 }
             }
+
 
             if (filtered.length === 0) {
                 emptyOverlay.classList.remove('hidden');
