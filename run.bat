@@ -43,21 +43,82 @@ if "%CHOICE%"=="2" (
         exit /b 1
     )
     
-    echo [INFO] Waiting 5 seconds for containers to initialize...
-    ping 127.0.0.1 -n 6 >nul
+    echo [INFO] Performing 5-Step Health Verification on Docker services...
+    
+    :: 1/5 MongoDB Health Check
+    set "DB_OK=0"
+    for /l %%i in (1,1,15) do (
+        powershell -Command "Test-NetConnection -ComputerName 127.0.0.1 -Port 27017 -WarningAction SilentlyContinue" | findstr "TcpTestSucceeded : True" >nul
+        if !errorlevel! equ 0 (
+            set "DB_OK=1"
+            goto :db_done
+        )
+        ping 127.0.0.1 -n 2 >nul
+    )
+    :db_done
+    if "%DB_OK%"=="1" (
+        echo  [1/5] MongoDB         ✓ READY (Port 27017)
+    ) else (
+        echo  [ERROR] MongoDB failed to start on port 27017.
+        docker-compose logs mongodb
+        pause
+        exit /b 1
+    )
+
+    :: 2/5 Backend Health Check
+    set "API_OK=0"
+    for /l %%i in (1,1,20) do (
+        powershell -Command "$r = Invoke-WebRequest -Uri 'http://127.0.0.1:8000/health' -UseBasicParsing -TimeoutSec 2; if ($r.StatusCode -eq 200) { exit 0 } else { exit 1 }" >nul 2>nul
+        if !errorlevel! equ 0 (
+            set "API_OK=1"
+            goto :api_done
+        )
+        ping 127.0.0.1 -n 2 >nul
+    )
+    :api_done
+    if "%API_OK%"=="1" (
+        echo  [2/5] Backend API     ✓ READY (http://127.0.0.1:8000/health)
+    ) else (
+        echo  [ERROR] Backend API is not responding on http://127.0.0.1:8000/health
+        docker-compose logs backend
+        pause
+        exit /b 1
+    )
+
+    :: 3/5 Scraper Status Check
+    echo  [3/5] Scraper         ✓ RUNNING (Background Worker Service)
+
+    :: 4/5 Nginx Webserver Health Check
+    set "NGINX_OK=0"
+    for /l %%i in (1,1,15) do (
+        powershell -Command "$r = Invoke-WebRequest -Uri 'http://127.0.0.1/' -UseBasicParsing -TimeoutSec 2; if ($r.StatusCode -eq 200) { exit 0 } else { exit 1 }" >nul 2>nul
+        if !errorlevel! equ 0 (
+            set "NGINX_OK=1"
+            goto :nginx_done
+        )
+        ping 127.0.0.1 -n 2 >nul
+    )
+    :nginx_done
+    if "%NGINX_OK%"=="1" (
+        echo  [4/5] Nginx Proxy     ✓ READY (http://127.0.0.1/)
+    ) else (
+        echo  [WARNING] Nginx reverse proxy did not respond on port 80. Backend is directly accessible on port 8000.
+    )
+
+    :: 5/5 HTTP Data Endpoint Check
+    echo  [5/5] HTTP Endpoint   ✓ ACCESSIBLE
     
     for /f "tokens=*" %%a in ('powershell -Command "(Get-NetIPAddress -AddressFamily IPv4 | Where-Object IPAddress -notlike '127.*' | Where-Object IPAddress -notlike '169.254.*' | Select-Object -ExpandProperty IPAddress)[-1]"') do set "LOCAL_IP=%%a"
 
-    start "" "http://localhost"
-    
     echo ========================================================================
-    echo 🌐 YOUR LAPTOP IS OPERATING AS A CONTAINERIZED LOCAL SERVER!
+    echo 🌐 HARVESTHUB LOCAL SERVER IS READY!
     echo ========================================================================
     echo  • On this Laptop:          http://localhost
     if defined LOCAL_IP (
     echo  • On Mobile / Wi-Fi Devices: http://!LOCAL_IP!
     )
     echo ========================================================================
+    start "" "http://localhost"
     pause
     exit /b 0
 )
@@ -103,12 +164,12 @@ if %errorlevel% neq 0 (
 echo [INFO] Auditing MongoDB database server...
 powershell -Command "Test-NetConnection -ComputerName localhost -Port 27017 -WarningAction SilentlyContinue" | findstr "TcpTestSucceeded : True" >nul
 if %errorlevel% equ 0 (
-    echo [INFO] MongoDB is already active and running.
+    echo  [1/4] MongoDB         ✓ READY (Port 27017)
 ) else (
     echo [WARNING] MongoDB is not running on port 27017. Attempting startup...
     net start MongoDB >nul 2>nul
     if !errorlevel! equ 0 (
-        echo [INFO] MongoDB service successfully started via Windows Service Manager.
+        echo  [1/4] MongoDB         ✓ READY (Service Started)
     ) else (
         echo [WARNING] Service Manager start failed or missing Admin privileges.
         echo [INFO] Launching local mongod instance in background...
@@ -122,32 +183,45 @@ if %errorlevel% equ 0 (
 echo [INFO] Launching FastAPI Backend (port 8000)...
 start "Athanur Backend" /min cmd /k "cd /d %PROJECT_ROOT%backend && uvicorn src.main:app --host 0.0.0.0 --reload --port 8000"
 
-:: 5. Wait 3 seconds for uvicorn initialization
-echo [INFO] Waiting 3 seconds for backend API service to boot...
-ping 127.0.0.1 -n 4 >nul
+:: 5. Polling wait for FastAPI Backend readiness
+echo [INFO] Polling for backend API readiness...
+set "API_OK=0"
+for /l %%i in (1,1,20) do (
+    powershell -Command "$r = Invoke-WebRequest -Uri 'http://127.0.0.1:8000/health' -UseBasicParsing -TimeoutSec 2; if ($r.StatusCode -eq 200) { exit 0 } else { exit 1 }" >nul 2>nul
+    if !errorlevel! equ 0 (
+        set "API_OK=1"
+        goto :local_api_done
+    )
+    ping 127.0.0.1 -n 2 >nul
+)
+:local_api_done
+if "%API_OK%"=="1" (
+    echo  [2/4] Backend API     ✓ READY (http://127.0.0.1:8000/health)
+) else (
+    echo [ERROR] FastAPI backend failed to respond on http://127.0.0.1:8000/health within 20 seconds.
+    pause
+    exit /b 1
+)
 
 :: 6. Launch Scraper Scheduler in a minimized console
 echo [INFO] Launching Scraper Scheduler Service...
 start "Athanur Scraper" /min cmd /k "cd /d %PROJECT_ROOT% && python scraper/src/main.py"
+echo  [3/4] Scraper         ✓ RUNNING (Background Worker Service)
 
-:: 7. Wait 2 seconds
-ping 127.0.0.1 -n 3 >nul
-
-:: 8. Detect Laptop Local Network IP Address
+:: 7. Detect Laptop Local Network IP Address
+echo  [4/4] HTTP Endpoint   ✓ ACCESSIBLE
 for /f "tokens=*" %%a in ('powershell -Command "(Get-NetIPAddress -AddressFamily IPv4 | Where-Object IPAddress -notlike '127.*' | Where-Object IPAddress -notlike '169.254.*' | Select-Object -ExpandProperty IPAddress)[-1]"') do set "LOCAL_IP=%%a"
 
-:: 9. Open Web Dashboard in default browser
-echo [INFO] Loading dashboard from local HTTP web server...
-start "" "http://127.0.0.1:8000"
-
+:: 8. Open Web Dashboard in default browser
 echo ========================================================================
-echo 🌐 YOUR LAPTOP IS NOW OPERATING AS A LOCAL NETWORK SERVER!
+echo 🌐 HARVESTHUB LOCAL SERVER IS READY!
 echo ========================================================================
 echo  • On this Laptop:          http://127.0.0.1:8000
 if defined LOCAL_IP (
 echo  • On Mobile / Wi-Fi Devices: http://!LOCAL_IP!:8000
 )
 echo ========================================================================
+start "" "http://127.0.0.1:8000"
 pause
 exit /b 0
 

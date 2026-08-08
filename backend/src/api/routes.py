@@ -515,3 +515,43 @@ async def trigger_sync(request: Request):
             detail=f"Sync execution failed: {e}",
         )
 
+
+@api_router.get("/health/detailed", summary="Detailed health status audit across system components")
+async def detailed_health_status(request: Request):
+    """
+    Returns comprehensive diagnostic health information for MongoDB, Google Sheets,
+    Scraper PID lock, and district counts.
+    """
+    health_info = {
+        "status": "healthy",
+        "mongodb": "unknown",
+        "total_records": 0,
+        "districts_count": 0,
+        "google_sheets_credentials": False,
+        "scraper_pid_lock": False,
+    }
+    
+    # 1. MongoDB Check
+    try:
+        db = request.app.mongodb
+        collection = db["market_prices"]
+        await request.app.mongodb_client.admin.command("ping")
+        health_info["mongodb"] = "ok"
+        health_info["total_records"] = await collection.count_documents({})
+        districts = await collection.distinct("district")
+        health_info["districts_count"] = len(districts)
+    except Exception as exc:
+        health_info["mongodb"] = f"error: {exc}"
+        health_info["status"] = "degraded"
+
+    # 2. Google Sheets Credential Check
+    creds_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "firebase-service-account.json"))
+    health_info["google_sheets_credentials"] = os.path.exists(creds_path) and os.path.getsize(creds_path) > 0
+
+    # 3. Scraper PID Lock Check
+    pid_file = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", ".scraper.pid"))
+    health_info["scraper_pid_lock"] = os.path.exists(pid_file)
+
+    return health_info
+
+
