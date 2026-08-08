@@ -150,15 +150,19 @@ async def get_prices(
         if commodity:
             query["commodity_name"] = {"$regex": commodity, "$options": "i"}
         if city:
-            query["market_name"] = {"$regex": city, "$options": "i"}
+            clean_city = re.sub(r'(?i)\s+city$', '', city.strip())
+            query["market_name"] = {"$regex": clean_city, "$options": "i"}
 
         if district and not city:
+            clean_dist = re.sub(r'(?i)\s+city$', '', district.strip())
             query["$or"] = [
-                {"district": {"$regex": district, "$options": "i"}},
-                {"market_name": {"$regex": district, "$options": "i"}},
+                {"district": {"$regex": clean_dist, "$options": "i"}},
+                {"market_name": {"$regex": clean_dist, "$options": "i"}},
             ]
         elif district and city:
-            query["district"] = {"$regex": district, "$options": "i"}
+            clean_dist = re.sub(r'(?i)\s+city$', '', district.strip())
+            query["district"] = {"$regex": clean_dist, "$options": "i"}
+
 
         cursor = (
             collection.find(query, {"_id": 0})
@@ -340,8 +344,40 @@ async def get_districts_today(request: Request, date: Optional[str] = None):
 
 
 # ---------------------------------------------------------------------------
+# Markets
+# ---------------------------------------------------------------------------
+@api_router.get("/markets", summary="List markets for a district")
+async def get_markets(request: Request, district: Optional[str] = None):
+    """Returns a unique sorted list of markets, optionally filtered by district."""
+    try:
+        db = request.app.mongodb
+        collection = db["market_prices"]
+        if district:
+            clean_d = _clean_district(district)
+            d_base = re.sub(r'(?i)\s+city$', '', clean_d.strip())
+            query = {
+                "$or": [
+                    {"district": {"$regex": d_base, "$options": "i"}},
+                    {"market_name": {"$regex": d_base, "$options": "i"}}
+                ]
+            }
+            markets = await collection.distinct("market_name", query)
+            markets = sorted({_clean_district(m) for m in markets if m})
+            if markets:
+                return {"status": "success", "data": markets}
+
+        markets = await collection.distinct("market_name")
+        markets = sorted({_clean_district(m) for m in markets if m})
+        return {"status": "success", "data": markets}
+    except Exception as e:
+        logger.error("Error fetching markets: %s", e)
+        return {"status": "error", "data": []}
+
+
+# ---------------------------------------------------------------------------
 # Categories
 # ---------------------------------------------------------------------------
+
 @api_router.get("/categories", summary="List all commodity categories")
 async def get_categories(request: Request):
     """Returns a unique sorted list of all commodity categories."""

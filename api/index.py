@@ -114,6 +114,7 @@ def handle_prices(records, params):
     """Return filtered + paginated records."""
     category = params.get("category", [None])[0]
     district  = params.get("district",  [None])[0]
+    city      = params.get("city",      [None])[0]
     commodity = params.get("commodity", [None])[0]
     date      = params.get("date",      [None])[0]
     page      = int(params.get("page",      ["1"])[0])
@@ -123,12 +124,17 @@ def handle_prices(records, params):
     filtered = records
     if category:
         filtered = [r for r in filtered if r["category"].lower() == category.lower()]
+    if city:
+        city_clean = re.sub(r'(?i)\s+city$', '', city.strip())
+        pat_city = re.compile(re.escape(city_clean), re.IGNORECASE)
+        filtered = [r for r in filtered if pat_city.search(r["market_name"]) or pat_city.search(r["district"])]
     if district:
-        pat = re.compile(district, re.IGNORECASE)
-        filtered = [r for r in filtered if pat.search(r["district"]) or pat.search(r["market_name"])]
+        dist_clean = re.sub(r'(?i)\s+city$', '', district.strip())
+        pat_dist = re.compile(re.escape(dist_clean), re.IGNORECASE)
+        filtered = [r for r in filtered if pat_dist.search(r["district"]) or pat_dist.search(r["market_name"])]
     if commodity:
-        pat = re.compile(commodity, re.IGNORECASE)
-        filtered = [r for r in filtered if pat.search(r["commodity_name"])]
+        pat_comm = re.compile(re.escape(commodity), re.IGNORECASE)
+        filtered = [r for r in filtered if pat_comm.search(r["commodity_name"])]
     if date:
         filtered = [r for r in filtered if r["date_scraped"] == date]
 
@@ -156,6 +162,24 @@ def handle_districts(records, today_only=False):
     else:
         districts = {_clean_district_name(r["district"]) for r in records if r.get("district")}
     return sorted(d for d in districts if d)
+
+
+def handle_markets(records, district=None):
+    """Return sorted list of unique markets, optionally filtered by district."""
+    if district:
+        dist_clean = re.sub(r'(?i)\s+city$', '', district.strip()).lower()
+        matched = set()
+        for r in records:
+            r_dist = r.get("district", "").lower()
+            r_mkt = r.get("market_name", "")
+            r_mkt_lower = r_mkt.lower()
+            if dist_clean in r_dist or dist_clean in r_mkt_lower:
+                if r_mkt:
+                    matched.add(_clean_district_name(r_mkt))
+        if matched:
+            return sorted(matched)
+    markets = {_clean_district_name(r["market_name"]) for r in records if r.get("market_name")}
+    return sorted(m for m in markets if m)
 
 
 def handle_categories(records):
@@ -224,6 +248,12 @@ class handler(BaseHTTPRequestHandler):
         elif path == "/api/districts":
             data = handle_districts(records)
             self._json(200, {"status": "success", "count": len(data), "data": data})
+
+        elif path == "/api/markets":
+            district = params.get("district", [None])[0]
+            data = handle_markets(records, district=district)
+            self._json(200, {"status": "success", "count": len(data), "data": data})
+
 
         elif path == "/api/categories":
             data = handle_categories(records)

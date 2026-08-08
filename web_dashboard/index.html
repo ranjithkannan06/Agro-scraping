@@ -621,22 +621,32 @@
                 const res = await fetch(`${API_BASE}/markets?district=${encodeURIComponent(district)}`, { cache: 'no-store' });
                 if (!res.ok) throw new Error();
                 const data = await res.json();
-                if (data.status === 'success') {
+                if (data.status === 'success' && data.data.length > 0) {
+                    const cleanSet = new Set();
                     data.data.forEach(c => {
+                        if (!c) return;
+                        const clean = c.trim().split(/\s+/).map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(' ');
+                        cleanSet.add(clean);
+                    });
+                    Array.from(cleanSet).sort().forEach(c => {
                         const opt = document.createElement('option');
                         opt.value = c; 
                         opt.textContent = currentLang === 'ta' ? getTamilText(c) : c;
                         cityInput.appendChild(opt);
                     });
+                    return;
                 }
+                throw new Error("No markets returned");
             } catch (err) {
                 console.warn("Could not load markets for district. Adding fallback.");
+                const fallbackMarket = district.toLowerCase().endsWith('city') ? district : `${district} City`;
                 const opt = document.createElement('option');
-                opt.value = `${district} city`;
-                opt.textContent = currentLang === 'ta' ? `${getTamilText(district)} நகரம்` : `${district} city`;
+                opt.value = fallbackMarket;
+                opt.textContent = currentLang === 'ta' ? `${getTamilText(district)} நகரம்` : fallbackMarket;
                 cityInput.appendChild(opt);
             }
         }
+
 
         async function populateCategories() {
             const categoryInput = document.getElementById('categoryInput');
