@@ -83,18 +83,33 @@ class GoogleSheetsSynchronizer:
                     self.worksheet.append_row(self.headers)
                     existing_rows = [self.headers]
 
+                def _clean_k(val: str) -> str:
+                    if not val:
+                        return ""
+                    cleaned = " ".join(word.capitalize() for word in str(val).strip().split())
+                    return re.sub(r'(?i)\s+city$', '', cleaned).strip().lower()
+
+                def _clean_m_k(val: str) -> str:
+                    if not val:
+                        return ""
+                    return str(val).strip().lower()
+
                 row_by_key = {}
                 for row_number, row in enumerate(existing_rows[1:], start=2):
                     if len(row) >= 4:
-                        district = row[9] if len(row) > 9 else ""
-                        key = (row[2], district, row[3], row[0])
+                        c_name = _clean_m_k(row[2])
+                        d_name = _clean_k(row[9] if len(row) > 9 else row[3])
+                        m_name = _clean_m_k(row[3])
+                        d_date = str(row[0]).strip()
+                        key = (c_name, d_name, m_name, d_date)
                         row_by_key[key] = (row_number, row)
 
                 appends: List[List[str]] = []
                 update_batch: List[dict] = []
                 for record in sorted(batch, key=lambda r: (r.date, r.commodity, r.district), reverse=True):
                     row = self._to_row(record)
-                    current = row_by_key.get(record.key)
+                    rec_key = (_clean_m_k(record.commodity), _clean_k(record.district), _clean_m_k(record.market), str(record.date).strip())
+                    current = row_by_key.get(rec_key)
                     if current is None:
                         appends.append(row)
                     elif current[1] != row:
@@ -102,6 +117,7 @@ class GoogleSheetsSynchronizer:
                             "range": f"A{current[0]}:J{current[0]}",
                             "values": [row],
                         })
+
 
                 if update_batch:
                     self.worksheet.batch_update(update_batch, value_input_option="USER_ENTERED")

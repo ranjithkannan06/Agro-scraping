@@ -702,13 +702,14 @@
                 }
 
 
-                // Update the "Districts Scraped" badge independently
-                const todayData = await todayRes.json();
-                if (todayData.status === 'success' && todayData.data.length > 0) {
-                    document.getElementById('scrapedTodayCount').textContent = currentLang === 'ta' ? `${todayData.count} மாவட்டங்கள் சேகரிக்கப்பட்டன` : `${todayData.count} Districts Scraped`;
+                // Update the "Districts Scraped" badge consistently
+                const totalDistCount = (allData.data && allData.data.length > 0) ? allData.data.length : 0;
+                if (totalDistCount > 0) {
+                    document.getElementById('scrapedTodayCount').textContent = currentLang === 'ta' ? `${totalDistCount} மாவட்டங்கள் சேகரிக்கப்பட்டன` : `${totalDistCount} Districts Scraped`;
                 } else {
-                    document.getElementById('scrapedTodayCount').textContent = currentLang === 'ta' ? `${allData.data ? allData.data.length : 0} மாவட்டங்கள் உள்ளன` : `${allData.data ? allData.data.length : 0} Districts Available`;
+                    document.getElementById('scrapedTodayCount').textContent = currentLang === 'ta' ? `0 மாவட்டங்கள் உள்ளன` : `0 Districts Available`;
                 }
+
             } catch (err) {
                 console.error("Filter loading error:", err);
             }
