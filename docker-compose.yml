@@ -41,8 +41,9 @@ services:
       - .env
     depends_on:
       - mongodb
-    restart: "no"
+    restart: unless-stopped
     volumes:
+
       - ./firebase-service-account.json:/app/firebase-service-account.json:ro
       - ./scraper:/app
 
