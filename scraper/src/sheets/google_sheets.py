@@ -91,21 +91,27 @@ class GoogleSheetsSynchronizer:
                         row_by_key[key] = (row_number, row)
 
                 appends: List[List[str]] = []
-                updates = 0
+                update_batch: List[dict] = []
                 for record in sorted(batch, key=lambda r: (r.date, r.commodity, r.district), reverse=True):
                     row = self._to_row(record)
                     current = row_by_key.get(record.key)
                     if current is None:
                         appends.append(row)
                     elif current[1] != row:
-                        self.worksheet.update(f"A{current[0]}:J{current[0]}", [row])
-                        updates += 1
+                        update_batch.append({
+                            "range": f"A{current[0]}:J{current[0]}",
+                            "values": [row],
+                        })
+
+                if update_batch:
+                    self.worksheet.batch_update(update_batch, value_input_option="USER_ENTERED")
 
                 if appends:
                     self.worksheet.append_rows(appends, value_input_option="USER_ENTERED")
 
                 self._format_sheet()
-                return {"appended": len(appends), "updated": updates}
+                return {"appended": len(appends), "updated": len(update_batch)}
+
             except Exception as exc:
                 self.logger.warning("Google Sheets sync attempt %d/%d failed: %s", attempt, retries, exc)
                 self.worksheet = None  # Reset connection for retry

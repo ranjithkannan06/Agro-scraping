@@ -1090,36 +1090,34 @@
             };
             
             wsConn.onclose = () => {
-                console.warn('❌ WebSocket connection closed. Initializing reconnect backup...');
+                console.warn('❌ WebSocket connection closed. Switching to HTTP API feed mode...');
                 
-                dot.className = "live-dot offline";
-                text.textContent = "Offline";
-                badge.className = "flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-600 border border-slate-200 transition-all duration-300";
+                // If on Vercel or HTTP API is working, display Live (HTTP) cleanly without disruptive banner
+                const isVercel = window.location.hostname.includes('vercel.app');
+                if (isVercel || allData.data) {
+                    banner.classList.add('hidden');
+                    dot.className = "live-dot active";
+                    text.textContent = "Live (HTTP)";
+                    badge.className = "flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 transition-all duration-300";
+                } else {
+                    dot.className = "live-dot offline";
+                    text.textContent = "Offline";
+                    badge.className = "flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-600 border border-slate-200 transition-all duration-300";
+                    banner.classList.remove('hidden');
+                }
                 
-                // Initiate exponential backoff timer
-                banner.classList.remove('hidden');
-                let count = Math.ceil(reconnectDelay / 1000);
-                document.getElementById('reconnectTimer').textContent = count;
-                
-                if (reconnectTimerIntervalId) clearInterval(reconnectTimerIntervalId);
-                reconnectTimerIntervalId = setInterval(() => {
-                    count--;
-                    if (count < 0) count = 0;
-                    document.getElementById('reconnectTimer').textContent = count;
-                }, 1000);
-                
+                // Retry connection silently every 30s
                 if (reconnectTimeoutId) clearTimeout(reconnectTimeoutId);
                 reconnectTimeoutId = setTimeout(() => {
-                    // Double delay with a maximum cap of 30 seconds
-                    reconnectDelay = Math.min(reconnectDelay * 2, 30000);
                     triggerWebSocketConnection();
-                }, reconnectDelay);
+                }, 30000);
             };
 
             wsConn.onerror = (err) => {
                 console.error("WebSocket transport error occurred: ", err);
-                wsConn.close();
+                try { wsConn.close(); } catch(e){}
             };
+
         }
 
         // --- CHART JS MODAL TREND LOGIC ---
