@@ -47,8 +47,11 @@ async def check_rate_limit(ip: str) -> bool:
     return True
 
 async def trigger_startup_initial_sync():
-    """Background startup task to run initial scrape and verify MongoDB + Sheets sync."""
+    """Background startup task to run initial scrape if running in local host mode with Playwright available."""
     try:
+        if os.path.exists("/.dockerenv"):
+            logger.info("[STARTUP] Docker container environment detected. Scraper worker container 'harvesthub_scraper' manages scraping.")
+            return
         logger.info("[STARTUP] Triggering initial startup data sync...")
         root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
         sys.path.insert(0, root_dir)
@@ -57,7 +60,8 @@ async def trigger_startup_initial_sync():
         summary = await run_pipeline(force=False)
         logger.info("[STARTUP] Initial sync completed successfully: %s", summary)
     except Exception as exc:
-        logger.error("[STARTUP] Initial sync failed non-fatally: %s", exc)
+        logger.warning("[STARTUP] Initial local scrape skipped non-fatally: %s", exc)
+
 
 # ---------------------------------------------------------------------------
 # Lifespan — replaces deprecated @app.on_event("startup"/"shutdown")
