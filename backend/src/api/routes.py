@@ -117,27 +117,18 @@ async def trigger_broadcast(
 # ---------------------------------------------------------------------------
 # Prices — paginated list with optional filters
 # ---------------------------------------------------------------------------
-@api_router.get("/prices", summary="Query market prices with optional filters")
+@api_router.get("/prices", summary="Get paginated market prices")
 async def get_prices(
     request: Request,
-    category: Optional[str] = None,
-    district: Optional[str] = None,
-    city: Optional[str] = None,
-    date: Optional[str] = None,
-    commodity: Optional[str] = None,
-    page: int = 1,
-    page_size: int = 100,
+    category: Optional[str] = Query(None, description="Category filter"),
+    district: Optional[str] = Query(None, description="District filter"),
+    city: Optional[str] = Query(None, description="City/Market filter"),
+    commodity: Optional[str] = Query(None, description="Commodity name filter"),
+    date: Optional[str] = Query(None, description="Date filter (YYYY-MM-DD)"),
+    latest_fallback: bool = Query(False, description="Fallback to latest available date if date has 0 records"),
+    page: int = Query(1, ge=1, description="Page number"),
+    page_size: int = Query(100, ge=1, le=500, description="Records per page"),
 ):
-    """
-    Returns paginated market price records.
-
-    - **page**: 1-based page number (default 1)
-    - **page_size**: records per page, max 500 (default 100)
-    """
-    page = max(1, page)
-    page_size = max(1, min(page_size, 500))
-    skip = (page - 1) * page_size
-
     try:
         db = request.app.mongodb
         collection = db["market_prices"]
@@ -163,23 +154,20 @@ async def get_prices(
             clean_dist = re.sub(r'(?i)\s+city$', '', district.strip())
             query["district"] = {"$regex": clean_dist, "$options": "i"}
 
-
         cursor = (
             collection.find(query, {"_id": 0})
             .sort("date_scraped", -1)
-            .skip(skip)
+            .skip((page - 1) * page_size)
             .limit(page_size)
         )
         results = await cursor.to_list(length=page_size)
 
-        if not results and date:
-            # Fallback: if exact requested date returned 0 records, try without date filter
-            # and return the most recent date's records for this filter
+        if not results and date and latest_fallback:
             query.pop("date_scraped", None)
             cursor = (
                 collection.find(query, {"_id": 0})
                 .sort("date_scraped", -1)
-                .skip(skip)
+                .skip((page - 1) * page_size)
                 .limit(page_size)
             )
             results = await cursor.to_list(length=page_size)

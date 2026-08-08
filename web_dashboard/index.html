@@ -242,7 +242,7 @@
                 </div>
                 <div>
                     <label id="dateLabel" class="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Target Date</label>
-                    <input type="date" id="dateInput" onchange="populateFilters(this.value)" class="w-full px-4 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 font-medium text-slate-700">
+                    <input type="date" id="dateInput" onchange="fetchFilteredPrices()" class="w-full px-4 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 font-medium text-slate-700">
                 </div>
                 <div>
                     <button id="searchBtn" onclick="fetchFilteredPrices()" class="w-full py-2.5 vayal-gradient hover:bg-emerald-600 text-white font-bold rounded-lg shadow-md shadow-emerald-100 flex justify-center items-center gap-2 transition-all duration-200">
@@ -250,7 +250,17 @@
                     </button>
                 </div>
             </div>
+            
+            <!-- Latest Rates Fallback Toggle Row -->
+            <div class="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between flex-wrap gap-2">
+                <label class="flex items-center gap-2 cursor-pointer text-xs font-bold text-slate-600 hover:text-emerald-700 transition-colors">
+                    <input type="checkbox" id="latestFallbackToggle" onchange="fetchFilteredPrices()" class="w-4 h-4 text-emerald-600 rounded border-slate-300 focus:ring-emerald-500">
+                    <span>Include Latest Rates if Selected Date Has No Records</span>
+                </label>
+                <span class="text-[11px] text-slate-400 font-medium">Default: Strict date matching</span>
+            </div>
         </div>
+
 
         <!-- Prices Section Header -->
         <div class="flex justify-between items-center mb-6 flex-wrap gap-4">
@@ -815,12 +825,15 @@
             const district = document.getElementById('districtInput').value;
             const city = document.getElementById('cityInput').value;
             const date = dateInput.value;
+            const allowFallback = document.getElementById('latestFallbackToggle').checked;
             
             let url = `${API_BASE}/prices?`;
             if (category) url += `category=${encodeURIComponent(category)}&`;
             if (district) url += `district=${encodeURIComponent(district)}&`;
             if (city) url += `city=${encodeURIComponent(city)}&`;
             if (date) url += `date=${encodeURIComponent(date)}&`;
+            if (allowFallback) url += `latest_fallback=true&`;
+
             
             try {
                 const res = await fetch(url, { cache: 'no-store' });

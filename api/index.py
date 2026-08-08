@@ -121,6 +121,8 @@ def handle_prices(records, params):
     page_size = int(params.get("page_size", ["100"])[0])
     page_size = max(1, min(page_size, 500))
 
+    allow_fallback = params.get("latest_fallback", ["false"])[0].lower() in ("1", "true")
+
     filtered = records
     if category:
         filtered = [r for r in filtered if r["category"].lower() == category.lower()]
@@ -139,17 +141,18 @@ def handle_prices(records, params):
         date_filtered = [r for r in filtered if r["date_scraped"] == date]
         if date_filtered:
             filtered = date_filtered
-        else:
-            # Smart Fallback: if exact date has no records for the active filters,
-            # return the most recent date available in the filtered dataset
+        elif allow_fallback:
             latest_d = max((r.get("date_scraped", "") for r in filtered if r.get("date_scraped")), default=None)
             if latest_d:
                 filtered = [r for r in filtered if r["date_scraped"] == latest_d]
+        else:
+            filtered = []
 
     filtered.sort(key=lambda x: x.get("date_scraped", ""), reverse=True)
     start = (page - 1) * page_size
     page_data = filtered[start: start + page_size]
     return page_data, len(filtered)
+
 
 
 def _clean_district_name(d: str) -> str:
