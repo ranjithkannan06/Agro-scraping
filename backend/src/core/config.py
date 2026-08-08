@@ -24,13 +24,19 @@ class Settings(BaseSettings):
         """
         Resolve the correct MongoDB host for the current environment.
 
-        When running outside Docker (no /.dockerenv) the Docker Compose service
-        hostname 'mongodb' is unreachable; rewrite it to 127.0.0.1 automatically.
+        When running inside Docker (/.dockerenv exists) and MONGODB_URL points to localhost,
+        rewrite to container service name 'mongodb'.
+        When running outside Docker, rewrite 'mongodb' hostname to 127.0.0.1 automatically.
         """
         raw = self.MONGODB_URL
+        if os.path.exists("/.dockerenv") and "mongodb://localhost" in raw:
+            return raw.replace("mongodb://localhost", "mongodb://mongodb")
+        if os.path.exists("/.dockerenv") and "mongodb://127.0.0.1" in raw:
+            return raw.replace("mongodb://127.0.0.1", "mongodb://mongodb")
         if not os.path.exists("/.dockerenv") and "mongodb://mongodb:" in raw:
             return raw.replace("mongodb://mongodb:", "mongodb://127.0.0.1:")
         return raw
+
 
 
 settings = Settings()

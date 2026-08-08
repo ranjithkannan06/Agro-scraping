@@ -9,7 +9,7 @@ services:
     restart: always
     healthcheck:
       test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
-      interval: 10s
+      interval: 5s
       timeout: 5s
       retries: 5
       start_period: 5s
@@ -24,6 +24,9 @@ services:
       - 1.1.1.1
     ports:
       - "8000:8000"
+    environment:
+      - MONGODB_URL=mongodb://mongodb:27017
+      - DATABASE_NAME=harvesthub
     env_file:
       - .env
     depends_on:
@@ -34,11 +37,11 @@ services:
       - ./firebase-service-account.json:/app/firebase-service-account.json:ro
       - ./web_dashboard:/app/web_dashboard:ro
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
-      interval: 10s
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 5s
       timeout: 5s
-      retries: 5
-      start_period: 10s
+      retries: 6
+      start_period: 25s
 
   scraper:
     build:
@@ -48,6 +51,9 @@ services:
     dns:
       - 8.8.8.8
       - 1.1.1.1
+    environment:
+      - MONGODB_URL=mongodb://mongodb:27017
+      - DATABASE_NAME=harvesthub
     env_file:
       - .env
     depends_on:
@@ -74,10 +80,10 @@ services:
     restart: always
     healthcheck:
       test: ["CMD-SHELL", "wget --spider -q http://localhost/ || exit 1"]
-      interval: 10s
+      interval: 5s
       timeout: 5s
       retries: 5
-      start_period: 5s
+      start_period: 10s
 
 volumes:
   mongodb_data:
