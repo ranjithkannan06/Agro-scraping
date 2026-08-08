@@ -136,7 +136,15 @@ def handle_prices(records, params):
         pat_comm = re.compile(re.escape(commodity), re.IGNORECASE)
         filtered = [r for r in filtered if pat_comm.search(r["commodity_name"])]
     if date:
-        filtered = [r for r in filtered if r["date_scraped"] == date]
+        date_filtered = [r for r in filtered if r["date_scraped"] == date]
+        if date_filtered:
+            filtered = date_filtered
+        else:
+            # Smart Fallback: if exact date has no records for the active filters,
+            # return the most recent date available in the filtered dataset
+            latest_d = max((r.get("date_scraped", "") for r in filtered if r.get("date_scraped")), default=None)
+            if latest_d:
+                filtered = [r for r in filtered if r["date_scraped"] == latest_d]
 
     filtered.sort(key=lambda x: x.get("date_scraped", ""), reverse=True)
     start = (page - 1) * page_size
@@ -159,16 +167,16 @@ def _clean_market_name(m: str) -> str:
 
 def handle_districts(records, today_only=False):
     """Return sorted list of unique normalized districts."""
-    if today_only:
-        from datetime import date
-        today = date.today().isoformat()
-        districts = {_clean_district_name(r["district"]) for r in records if r.get("date_scraped") == today and r.get("district")}
-        if not districts and records:
-            latest_date = max(r.get("date_scraped", "") for r in records if r.get("date_scraped"))
+    if today_only and records:
+        latest_date = max((r.get("date_scraped", "") for r in records if r.get("date_scraped")), default=None)
+        if latest_date:
             districts = {_clean_district_name(r["district"]) for r in records if r.get("date_scraped") == latest_date and r.get("district")}
+        else:
+            districts = {_clean_district_name(r["district"]) for r in records if r.get("district")}
     else:
         districts = {_clean_district_name(r["district"]) for r in records if r.get("district")}
     return sorted(d for d in districts if d)
+
 
 
 def handle_markets(records, district=None):

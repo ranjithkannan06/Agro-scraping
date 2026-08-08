@@ -172,11 +172,24 @@ async def get_prices(
         )
         results = await cursor.to_list(length=page_size)
 
+        if not results and date:
+            # Fallback: if exact requested date returned 0 records, try without date filter
+            # and return the most recent date's records for this filter
+            query.pop("date_scraped", None)
+            cursor = (
+                collection.find(query, {"_id": 0})
+                .sort("date_scraped", -1)
+                .skip(skip)
+                .limit(page_size)
+            )
+            results = await cursor.to_list(length=page_size)
+
         if not results:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="No price records found matching the requested filters.",
             )
+
 
         return {
             "status": "success",
