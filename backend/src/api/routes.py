@@ -480,3 +480,38 @@ async def get_markets(request: Request, district: Optional[str] = None):
     except Exception as e:
         logger.error("Error fetching markets: %s", e)
         return {"status": "error", "data": []}
+
+
+@api_router.post("/sync/trigger", summary="Trigger authenticated ETL scraping & synchronization")
+async def trigger_sync(request: Request):
+    """
+    Authenticated endpoint to trigger the ETL scraper & Google Sheets sync.
+    Requires header: X-Automation-Secret or Authorization: Bearer <AUTOMATION_SECRET>.
+    """
+    auth_secret = os.getenv("AUTOMATION_SECRET", "harvesthub_automation_secret_2026")
+    provided_secret = request.headers.get("X-Automation-Secret")
+    if not provided_secret:
+        auth_header = request.headers.get("Authorization", "")
+        if auth_header.startswith("Bearer "):
+            provided_secret = auth_header[7:]
+
+    if not provided_secret or provided_secret != auth_secret:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Unauthorized. Valid automation secret is required to execute sync.",
+        )
+
+    try:
+        root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+        sys.path.insert(0, root_dir)
+        sys.path.insert(0, os.path.join(root_dir, "scraper", "src"))
+        from scraper.src.main import run_pipeline
+        summary = await run_pipeline(force=False)
+        return {"status": "success", "summary": summary}
+    except Exception as e:
+        logger.error("Authenticated sync trigger failed: %s", e)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Sync execution failed: {e}",
+        )
+

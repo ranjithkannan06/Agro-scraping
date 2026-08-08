@@ -228,6 +228,22 @@ def handle_districts_stats(records):
 # --------------------------------------------------------------------------
 
 class handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        path = parsed.path.rstrip("/")
+        if path == "/api/sync/trigger":
+            auth_secret = os.getenv("AUTOMATION_SECRET", "harvesthub_automation_secret_2026")
+            provided = self.headers.get("X-Automation-Secret") or ""
+            if not provided and self.headers.get("Authorization", "").startswith("Bearer "):
+                provided = self.headers.get("Authorization", "")[7:]
+                
+            if provided != auth_secret:
+                self._json(401, {"status": "error", "detail": "Unauthorized. Valid automation secret required."})
+                return
+            self._json(200, {"status": "success", "message": "Automation sync signal received."})
+            return
+        self._json(405, {"status": "error", "detail": "Method Not Allowed"})
+
     def do_GET(self):
         parsed = urlparse(self.path)
         path   = parsed.path.rstrip("/")
@@ -239,6 +255,7 @@ class handler(BaseHTTPRequestHandler):
         except Exception as exc:
             self._json(500, {"status": "error", "detail": str(exc)})
             return
+
 
         # ---- Route dispatch ----
         if path == "/api/prices/latest":

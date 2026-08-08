@@ -28,22 +28,69 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Firebase initialisation (non-fatal if credentials are absent)
 # ---------------------------------------------------------------------------
-init_firebase()
+# Rate limiting & Rate tracking engine (60 req/min per IP for public APIs)
+# ---------------------------------------------------------------------------
+import time
+from collections import defaultdict
+
+_rate_limit_store = defaultdict(list)
+RATE_LIMIT_MAX_REQUESTS = 60
+RATE_LIMIT_WINDOW_SECONDS = 60
+
+async def check_rate_limit(ip: str) -> bool:
+    now = time.time()
+    timestamps = [t for t in _rate_limit_store[ip] if now - t < RATE_LIMIT_WINDOW_SECONDS]
+    _rate_limit_store[ip] = timestamps
+    if len(timestamps) >= RATE_LIMIT_MAX_REQUESTS:
+        return False
+    _rate_limit_store[ip].append(now)
+    return True
+
+async def trigger_startup_initial_sync():
+    """Background startup task to run initial scrape and verify MongoDB + Sheets sync."""
+    try:
+        logger.info("[STARTUP] Triggering initial startup data sync...")
+        root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+        sys.path.insert(0, root_dir)
+        sys.path.insert(0, os.path.join(root_dir, "scraper", "src"))
+        from scraper.src.main import run_pipeline
+        summary = await run_pipeline(force=False)
+        logger.info("[STARTUP] Initial sync completed successfully: %s", summary)
+    except Exception as exc:
+        logger.error("[STARTUP] Initial sync failed non-fatally: %s", exc)
 
 # ---------------------------------------------------------------------------
 # Lifespan — replaces deprecated @app.on_event("startup"/"shutdown")
 # ---------------------------------------------------------------------------
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # ── Startup ─────────────────────────────────────────────────────────────
+    # ── Startup Health Check ────────────────────────────────────────────────
     app.mongodb_client = AsyncIOMotorClient(
         settings.effective_mongodb_url,
-        maxPoolSize=50,        # sensible upper bound for a small deployment
+        maxPoolSize=50,
         minPoolSize=5,
         serverSelectionTimeoutMS=5000,
     )
     app.mongodb = app.mongodb_client[settings.DATABASE_NAME]
-    logger.info("Connected to MongoDB at %s / db=%s", settings.MONGODB_URL, settings.DATABASE_NAME)
+    
+    # 1. MongoDB Health Audit
+    try:
+        await app.mongodb_client.admin.command("ping")
+        logger.info("[STARTUP] MongoDB connection ✓ (db=%s)", settings.DATABASE_NAME)
+    except Exception as exc:
+        logger.error("[STARTUP] MongoDB connection FAILED: %s", exc)
+
+    # 2. Google Sheets Credential Audit
+    creds_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "firebase-service-account.json"))
+    if os.path.exists(creds_path) and os.path.getsize(creds_path) > 0:
+        logger.info("[STARTUP] Google Sheets credentials ✓ (%s)", creds_path)
+    else:
+        logger.warning("[STARTUP] Google Sheets credentials missing at %s. Sheets sync will retry automatically when credentials exist.", creds_path)
+
+    # 3. Trigger initial startup sync in background task
+    import asyncio
+    asyncio.create_task(trigger_startup_initial_sync())
+
     yield
     # ── Shutdown ─────────────────────────────────────────────────────────────
     app.mongodb_client.close()
@@ -59,6 +106,19 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+
+@app.middleware("http")
+async def rate_limit_middleware(request, call_next):
+    if request.url.path.startswith("/api/") and not request.url.path.startswith("/api/health"):
+        client_ip = request.client.host if request.client else "127.0.0.1"
+        allowed = await check_rate_limit(client_ip)
+        if not allowed:
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "Too Many Requests. Rate limit exceeded (max 60 requests/minute)."},
+            )
+    return await call_next(request)
+
 
 # ---------------------------------------------------------------------------
 # CORS

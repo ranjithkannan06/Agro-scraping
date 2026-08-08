@@ -119,6 +119,7 @@ class GoogleSheetsSynchronizer:
                         })
 
 
+                self.logger.info("[SYNC] Google Sheets sync started (%d records)...", len(batch))
                 if update_batch:
                     self.worksheet.batch_update(update_batch, value_input_option="USER_ENTERED")
 
@@ -126,16 +127,18 @@ class GoogleSheetsSynchronizer:
                     self.worksheet.append_rows(appends, value_input_option="USER_ENTERED")
 
                 self._format_sheet()
-                return {"appended": len(appends), "updated": len(update_batch)}
+                self.logger.info("[SYNC] Google Sheets sync COMPLETED: %d appended, %d updated. Status: SUCCESS", len(appends), len(update_batch))
+                return {"status": "SUCCESS", "appended": len(appends), "updated": len(update_batch)}
 
             except Exception as exc:
-                self.logger.warning("Google Sheets sync attempt %d/%d failed: %s", attempt, retries, exc)
+                self.logger.warning("[SYNC] Google Sheets sync attempt %d/%d failed: %s", attempt, retries, exc)
                 self.worksheet = None  # Reset connection for retry
                 if attempt < retries:
-                    time.sleep(3 * attempt)
+                    time.sleep(2 * attempt)
                 else:
-                    self.logger.error("Google Sheets sync failed after %d attempts: %s", retries, exc)
-                    return {"appended": 0, "updated": 0}
+                    self.logger.error("[SYNC] Google Sheets sync FAILED after %d attempts: %s. MongoDB data remains safe.", retries, exc)
+                    return {"status": "FAILED", "appended": 0, "updated": 0, "error": str(exc)}
+
 
     def _resolve_credentials(self) -> Path | None:
         candidates = [

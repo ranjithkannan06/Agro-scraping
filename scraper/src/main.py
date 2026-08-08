@@ -118,8 +118,15 @@ async def run_pipeline(force: bool = False) -> dict:
         )
         pipeline_logger.info("Dashboard datasets completed", extra={"extra_data": resources.delta()})
 
+        pipeline_logger.info("[SYNC] Starting scrape from Vayal Agro...")
         sync_records = transformed if force else new_records
+        pipeline_logger.info("[SYNC] Scrape completed: %d raw records collected, %d valid records.", len(raw_records), len(valid_raw))
+        
+        pipeline_logger.info("[SYNC] MongoDB update started...")
         loaded_count = await repository.bulk_upsert(sync_records, retries=settings.retry_attempts)
+        pipeline_logger.info("[SYNC] MongoDB update completed: %d records upserted.", loaded_count)
+        
+        pipeline_logger.info("[SYNC] Google Sheets sync started...")
         sheets_result = GoogleSheetsSynchronizer(
             settings.google_sheet_id,
             settings.google_credentials_file,
@@ -128,17 +135,19 @@ async def run_pipeline(force: bool = False) -> dict:
 
         await BackendNotifier(settings.backend_internal_url, pipeline_logger).publish(sync_records)
 
-
+        duration = round(time.perf_counter() - start_time, 2)
         summary = {
             "raw": len(raw_records),
             "valid": len(valid_raw),
             "new": len(new_records),
             "loaded": loaded_count,
             "sheets": sheets_result,
-            "duration_seconds": round(time.perf_counter() - start_time, 2),
+            "duration_seconds": duration,
+            "status": "SUCCESS" if sheets_result.get("status") == "SUCCESS" else "PARTIAL_SUCCESS",
         }
-        pipeline_logger.info("Pipeline finished", extra={"extra_data": {**summary, **resources.delta()}})
+        pipeline_logger.info("[SYNC] Pipeline finished | Duration: %ss | Status: %s | Summary: %s", duration, summary["status"], summary)
         return summary
+
 
     except Exception:
         error_count += 1
@@ -162,19 +171,41 @@ async def scheduled_job(force: bool = False) -> None:
         logger.error("Scheduled job failed: %s", exc)
 
 
+SCRAPER_PID_FILE = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".scraper.pid"))
+
+def acquire_pid_lock() -> bool:
+    try:
+        if os.path.exists(SCRAPER_PID_FILE):
+            with open(SCRAPER_PID_FILE, "r") as f:
+                content = f.read().strip()
+                if content.isdigit():
+                    pid = int(content)
+                    if pid != os.getpid():
+                        if sys.platform == "win32":
+                            import subprocess
+                            out = subprocess.check_output(f'tasklist /FI "PID eq {pid}"', shell=True).decode()
+                            if str(pid) in out:
+                                return False
+                        else:
+                            try:
+                                os.kill(pid, 0)
+                                return False
+                            except OSError:
+                                pass
+        with open(SCRAPER_PID_FILE, "w") as f:
+            f.write(str(os.getpid()))
+        return True
+    except Exception:
+        return True
+
 async def main_scheduler(force: bool = False) -> None:
-    """
-    Long-lived scheduler mode (used when running in Docker).
+    if not acquire_pid_lock():
+        logger.warning("[SAFETY] Another scraper process is already active. Exiting duplicate worker.")
+        return
 
-    Runs exactly TWICE per day:
-      - 09:30 IST  (04:00 UTC)
-      - 14:30 IST  (09:00 UTC)
-
-    A concurrency lock (asyncio.Lock) prevents a second run from starting
-    if the previous run is still in progress.
-    """
     logger.info("HarvestHub Scraper — starting scheduler service (2×/day mode)")
     lock = asyncio.Lock()
+
 
     async def _safe_job(force: bool = False) -> None:
         if lock.locked():
