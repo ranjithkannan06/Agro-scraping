@@ -113,7 +113,7 @@ class GoogleSheetsSynchronizer:
                     current = row_by_key.get(rec_key)
                     if current is None:
                         appends.append(row)
-                    elif current[1] != row:
+                    elif current[1][:10] != row:
                         update_batch.append({
                             "range": f"A{current[0]}:J{current[0]}",
                             "values": [row],
@@ -164,14 +164,14 @@ class GoogleSheetsSynchronizer:
     @classmethod
     def _to_row(cls, record: CommodityRecord) -> List[str]:
         return [
-            record.date,
-            record.category,
-            record.commodity,
-            record.market,
-            record.minimum_price or "",
-            record.maximum_price or "",
-            record.modal_price,
-            record.unit,
-            record.source_url,
-            record.district,
+            str(record.date or ""),
+            str(record.category or ""),
+            str(record.commodity or ""),
+            str(record.market or ""),
+            "" if record.minimum_price is None else str(record.minimum_price),
+            "" if record.maximum_price is None else str(record.maximum_price),
+            "" if record.modal_price is None else str(record.modal_price),
+            str(record.unit or "Kg"),
+            str(record.source_url or ""),
+            str(record.district or ""),
         ]

@@ -118,14 +118,18 @@ async def run_pipeline(force: bool = False) -> dict:
         )
         pipeline_logger.info("Dashboard datasets completed", extra={"extra_data": resources.delta()})
 
-        pipeline_logger.info("[SYNC] Starting scrape from Vayal Agro...")
-        sync_records = transformed if force else new_records
-        pipeline_logger.info("[SYNC] Scrape completed: %d raw records collected, %d valid records.", len(raw_records), len(valid_raw))
-        
+        # ---------------------------------------------------------------
+        # SYNC PHASE — Send the SAME transformed data to BOTH stores
+        # for perfect consistency between MongoDB and Google Sheets.
+        # MongoDB uses upsert (commodity+district+market+date) so
+        # duplicates are safely updated, not duplicated.
+        # ---------------------------------------------------------------
+        pipeline_logger.info("[SYNC] Sync phase started: %d transformed records to persist.", len(transformed))
+
         pipeline_logger.info("[SYNC] MongoDB update started...")
-        loaded_count = await repository.bulk_upsert(sync_records, retries=settings.retry_attempts)
+        loaded_count = await repository.bulk_upsert(transformed, retries=settings.retry_attempts)
         pipeline_logger.info("[SYNC] MongoDB update completed: %d records upserted.", loaded_count)
-        
+
         pipeline_logger.info("[SYNC] Google Sheets sync started...")
         sheets_result = GoogleSheetsSynchronizer(
             settings.google_sheet_id,
@@ -133,9 +137,10 @@ async def run_pipeline(force: bool = False) -> dict:
             pipeline_logger,
         ).sync(transformed)
 
-        await BackendNotifier(settings.backend_internal_url, pipeline_logger).publish(sync_records)
+        await BackendNotifier(settings.backend_internal_url, pipeline_logger).publish(new_records)
 
         duration = round(time.perf_counter() - start_time, 2)
+        sheets_ok = isinstance(sheets_result, dict) and sheets_result.get("status") == "SUCCESS"
         summary = {
             "raw": len(raw_records),
             "valid": len(valid_raw),
@@ -143,7 +148,7 @@ async def run_pipeline(force: bool = False) -> dict:
             "loaded": loaded_count,
             "sheets": sheets_result,
             "duration_seconds": duration,
-            "status": "SUCCESS" if sheets_result.get("status") == "SUCCESS" else "PARTIAL_SUCCESS",
+            "status": "SUCCESS" if sheets_ok else "PARTIAL_SUCCESS",
         }
         pipeline_logger.info("[SYNC] Pipeline finished | Duration: %ss | Status: %s | Summary: %s", duration, summary["status"], summary)
         return summary
