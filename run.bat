@@ -37,10 +37,9 @@ if "%CHOICE%"=="2" (
     echo [INFO] Booting Farmer's Hub services via Docker Compose...
     docker-compose up --build -d
     if !errorlevel! neq 0 (
-        echo [ERROR] Docker Compose failed to start containers.
-        echo Please ensure Docker Desktop is running properly or select Local Host Mode.
-        pause
-        exit /b 1
+        echo [WARNING] Docker Compose failed to start containers.
+        echo [INFO] Switching automatically to Local Host Mode (Python .venv + Host MongoDB)...
+        goto :run_local
     )
     
     echo [INFO] Performing 5-Step Health Verification on Docker services...
