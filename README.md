@@ -59,7 +59,6 @@ harvesthub/
 │
 ├── mobile/                         ← React Native (Expo) app [WIP]
 │
-├── .github/workflows/scrape.yml   ← GitHub Actions: runs scraper 2× per day
 ├── docker-compose.yml             ← Local development stack
 └── .env.example                   ← Environment variable template
 ```
@@ -79,7 +78,7 @@ harvesthub/
       Local MongoDB         Firebase Cloud Messaging
           ▲
           │
-GitHub Actions (2×/day) / Local Scraper
+    Local Scraper Service / APScheduler
           │
           ▼
  Playwright Scraper ──► Google Sheets (Synced for Vercel)
@@ -92,7 +91,7 @@ GitHub Actions (2×/day) / Local Scraper
 | **Database** | Local MongoDB / MongoDB Atlas | Primary store for all commodity price records |
 | **Push** | Firebase Cloud Messaging | Mobile push notifications on new prices |
 | **Scraper** | Playwright (headless Chromium) | ETL — scrapes vayalagro.com → MongoDB & Google Sheets |
-| **Scheduler** | GitHub Actions cron / Local APScheduler | Triggers scraper at 09:30 IST and 14:30 IST daily |
+| **Scheduler** | Local APScheduler Service | Runs background scraper service 2× per day |
 
 ---
 
@@ -135,6 +134,10 @@ uvicorn main:app --reload --port 8000
 cd scraper/src
 python main.py --once
 
+# Or run persistent scheduler service locally
+cd scraper/src
+python main.py
+
 # Or run with Docker Compose (full stack)
 docker-compose up --build
 ```
@@ -143,14 +146,8 @@ docker-compose up --build
 
 ## ⏰ Scheduler
 
-The scraper runs **exactly twice per day** via GitHub Actions:
+The scraper container / service includes an integrated **APScheduler** background service configured to trigger scrapers automatically (or on demand via the `/api/sync/trigger` endpoint).
 
-| Trigger | UTC | IST |
-|---|---|---|
-| Morning run | 04:00 | 09:30 |
-| Afternoon run | 09:00 | 14:30 |
-
-A `concurrency` group prevents simultaneous runs. Failed runs are retried by GitHub Actions automatically.
 
 ---
 
