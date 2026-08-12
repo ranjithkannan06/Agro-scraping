@@ -72,27 +72,27 @@ harvesthub/
                     Users
                       │
                       ▼
-          Northflank Backend (FastAPI)
+           Local Server (FastAPI / Laptop)
                       │
           ┌───────────┴────────────┐
           ▼                        ▼
-     MongoDB Atlas         Firebase Cloud Messaging
+      Local MongoDB         Firebase Cloud Messaging
           ▲
           │
-GitHub Actions (2×/day)
+GitHub Actions (2×/day) / Local Scraper
           │
           ▼
- Playwright Scraper
+ Playwright Scraper ──► Google Sheets (Synced for Vercel)
 ```
 
 | Layer | Technology | Role |
 |---|---|---|
 | **Users** | Mobile app (React Native) + Web dashboard | Consume prices via REST API and WebSocket |
-| **Backend** | FastAPI on Northflank | REST API, WebSocket, push notification dispatch |
-| **Database** | MongoDB Atlas | Primary store for all commodity price records |
+| **Backend** | FastAPI on Local Laptop Server / Docker | REST API, WebSocket, push notification dispatch |
+| **Database** | Local MongoDB / MongoDB Atlas | Primary store for all commodity price records |
 | **Push** | Firebase Cloud Messaging | Mobile push notifications on new prices |
-| **Scraper** | Playwright (headless Chromium) | ETL — scrapes vayalagro.com → MongoDB |
-| **Scheduler** | GitHub Actions cron | Triggers scraper at 09:30 IST and 14:30 IST daily |
+| **Scraper** | Playwright (headless Chromium) | ETL — scrapes vayalagro.com → MongoDB & Google Sheets |
+| **Scheduler** | GitHub Actions cron / Local APScheduler | Triggers scraper at 09:30 IST and 14:30 IST daily |
 
 ---
 
@@ -166,7 +166,7 @@ A `concurrency` group prevents simultaneous runs. Failed runs are retried by Git
 
 | Method | Endpoint | Description |
 |---|---|---|
-| GET | `/health` | Liveness probe (Northflank health check) |
+| GET | `/health` | Liveness probe (Server health check) |
 | GET | `/` | API root |
 | GET | `/dashboard` | Web dashboard HTML |
 | GET | `/api/prices` | Price records (paginated; supports `page`, `page_size`, `category`, `district`, `city`, `commodity`, `date` filters) |
@@ -204,66 +204,45 @@ Diagnostic and utility scripts located in the `diagnostics/` directory for troub
 
 ---
 
-## 🐳 Northflank Deployment
+## 💻 Local Laptop Server & Docker Setup
 
-### Services to create
+Your laptop acts as the main local server running the backend API, MongoDB, and background scraper service.
 
-| Northflank resource | Image source | Notes |
-|---|---|---|
-| **Backend** (service) | `backend/Dockerfile` | Start command baked in (`uvicorn`); expose port 8000; set health check path to `/health` |
-| **Scraper** (cron job) | `scraper/Dockerfile` | Run as a **cron job**, not a persistent service. Schedule via Northflank cron (e.g. `0 4,9 * * *` UTC). The container exits with code 0 on success. |
-| **MongoDB** | Northflank managed MongoDB addon | Provides `MONGODB_URL` automatically via the addon's connection secrets |
+### Quick Start via Batch Script (Windows)
 
-### Environment Variables
-
-Create a **secret group** in Northflank and link it to both the Backend service and the Scraper cron job.
-
-#### MongoDB connection — from the Northflank MongoDB addon
-
-These values are auto-generated when you add a MongoDB addon. Copy them from the addon's **Connection details** tab.
-
-| Variable | Required by | Source |
-|---|---|---|
-| `MONGODB_URL` | Backend ✅ · Scraper ✅ | MongoDB addon → **Connection string** (e.g. `mongodb://user:pass@host:port/dbname`) |
-
-> [!IMPORTANT]
-> Use the **internal** connection string (not the public one) so backend and scraper talk to MongoDB over Northflank's private network.
-
-#### Application config — set manually in the secret group
-
-| Variable | Required by | Value / Notes |
-|---|---|---|
-| `DATABASE_NAME` | Backend ✅ · Scraper ✅ | e.g. `harvesthub`. Must match across both services. |
-| `INTERNAL_API_SECRET` | Backend ✅ · Scraper ✅ | Any strong random string. Scraper sends this header when calling `/api/internal/*` on the backend. Keep identical on both. |
-| `ALLOWED_ORIGINS` | Backend ✅ only | Comma-separated list of allowed CORS origins, e.g. `https://your-app.northflank.app,https://yourdomain.com`. Defaults to `*` if unset (open — not recommended for production). |
-| `BACKEND_INTERNAL_URL` | Scraper ✅ only | Internal URL of the backend service, e.g. `http://backend:8000`. Used by the scraper to call `/api/internal/notify` after each run. |
-
-#### Optional variables
-
-| Variable | Required by | Value / Notes |
-|---|---|---|
-| `GOOGLE_SHEET_ID` | Scraper | Google Sheets ID to sync price data to. Leave unset to skip Sheets export. |
-| `GOOGLE_CREDENTIALS_FILE` | Scraper | Path inside the container to the service account JSON. Inject via Northflank **secret file** at `/app/firebase-service-account.json` and set this to that path. |
-| `FIREBASE_CREDENTIALS_PATH` | Backend | Same secret file path for Firebase Admin SDK (push notifications). Inject via Northflank secret file. |
-
-### Health check
-
-Configure the Northflank health check to probe:
+```cmd
+run.bat
 ```
-GET /health   port 8000
+`run.bat` automatically verifies local health, starts the stack via Docker Compose, and checks database connectivity.
+
+### Manual Docker Compose Stack
+
+```bash
+# Start all services (MongoDB, Backend, Scraper, Nginx)
+docker-compose up -d --build
+
+# Stop all services
+docker-compose down
 ```
 
-### Scraper cron schedule
+### Server Components & Ports
 
-In Northflank, create the scraper as a **cron job** resource (not a service). Set the cron expression to:
-```
-0 4,9 * * *
-```
-This runs at 04:00 UTC (09:30 IST) and 09:00 UTC (14:30 IST).
+| Service | Port | Access URL | Notes |
+|---|---|---|---|
+| **Web Dashboard (Nginx)** | 80 | `http://localhost/` | Reverse proxy to backend & static dashboard |
+| **Backend API (FastAPI)** | 8000 | `http://localhost:8000/` | Interactive docs at `/docs` |
+| **MongoDB** | 27017 | `mongodb://localhost:27017` | Persistent data storage |
+| **Scraper** | - | - | Scheduled background service |
 
-> [!NOTE]
-> `restart: "no"` in `docker-compose.yml` is only for local development correctness (the scraper is a one-shot job). Northflank's cron retry/restart behavior is configured separately in the cron job settings in the Northflank dashboard — it is **not** controlled by the compose file.
+### Exposing Local Laptop Server (Optional)
+
+To access your laptop server from public mobile devices or external tools, you can use **Ngrok**:
+```bash
+ngrok http 8000
+```
+Update `API_BASE_URL` in your mobile app configuration to point to the generated Ngrok forwarding URL.
 
 ---
 
 *Built with curiosity — broken many times — slowly fixed 🛠️*
+
