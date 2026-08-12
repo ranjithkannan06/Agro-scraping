@@ -73,6 +73,16 @@ vayal_dump.html
 *.html.bak
 random.txt
 
-
+# ── Scraper runtime artifacts (never commit) ──────────────────
 scraper/logs/
 scraper/outputs/
+scraper/scraper.log
+scraper/scheduler.log
+scraper/failed_pages/
+
+# ── Development-only directories ──────────────────────────────
+scratch/
+diagnostics/
+
+# ── MS Office temp files ─────────────────────────────────────
+~$*

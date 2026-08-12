@@ -45,6 +45,11 @@ class PipelineSettings:
     @classmethod
     def from_env(cls) -> "PipelineSettings":
         raw_mongo_url = os.getenv("MONGODB_URL", "mongodb://127.0.0.1:27017")
+        if not raw_mongo_url or not raw_mongo_url.strip():
+            raise ValueError(
+                "MONGODB_URL is empty. Set the MONGODB_URL environment variable "
+                "(or GitHub Actions secret) to a valid MongoDB connection string."
+            )
         if not os.path.exists("/.dockerenv") and "mongodb://mongodb:" in raw_mongo_url:
             raw_mongo_url = raw_mongo_url.replace("mongodb://mongodb:", "mongodb://127.0.0.1:")
 

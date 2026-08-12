@@ -1,9 +1,11 @@
-from fastapi import APIRouter, Request, HTTPException, Header, status
+from fastapi import APIRouter, Request, HTTPException, Header, status, Query
 from pydantic import BaseModel
 from typing import Any, List, Optional
 from datetime import date as date_obj, datetime
 import logging
 import os
+import re
+import sys
 
 logger = logging.getLogger(__name__)
 api_router = APIRouter()
@@ -463,23 +465,6 @@ async def get_cities(request: Request, district: Optional[str] = None):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@api_router.get("/markets", summary="List markets (optionally filtered by district)")
-async def get_markets(request: Request, district: Optional[str] = None):
-    """Returns specific markets mapped to a given district."""
-    try:
-        db = request.app.mongodb
-        collection = db["market_prices"]
-        query: dict = {}
-        if district:
-            query["$or"] = [
-                {"district": {"$regex": district, "$options": "i"}},
-                {"market_name": {"$regex": district, "$options": "i"}},
-            ]
-        markets = await collection.distinct("market_name", query)
-        return {"status": "success", "data": sorted(m for m in markets if m)}
-    except Exception as e:
-        logger.error("Error fetching markets: %s", e)
-        return {"status": "error", "data": []}
 
 
 @api_router.post("/sync/trigger", summary="Trigger authenticated ETL scraping & synchronization")
