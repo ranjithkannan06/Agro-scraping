@@ -14,13 +14,20 @@ class VayalCollector:
         self.source_url = source_url
         self.concurrent_tabs = concurrent_tabs
 
-    async def collect(self, force: bool = False) -> List[RawCommodity]:
+    async def collect(self, force: bool = False, on_batch=None) -> List[RawCommodity]:
+        async def _adapt_batch(legacy_batch: list):
+            if on_batch and legacy_batch:
+                raw_commodities = [self._from_legacy(r) for r in legacy_batch]
+                await on_batch(raw_commodities)
+
         legacy_records = await scrape_vayal_flowers(
             force=force,
             source_url=self.source_url,
             concurrent_tabs=self.concurrent_tabs,
+            on_batch=_adapt_batch if on_batch else None,
         )
         return [self._from_legacy(record) for record in legacy_records]
+
 
     @staticmethod
     def _from_legacy(record: dict) -> RawCommodity:

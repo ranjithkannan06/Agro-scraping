@@ -96,12 +96,12 @@ async def _wait_for_dropdowns(page, max_wait_ms: int = 15000) -> bool:
 
 
 
-async def scrape_vayal_flowers(force=False, persist=None, source_url=None, concurrent_tabs=3):
+async def scrape_vayal_flowers(force=False, persist=None, source_url=None, concurrent_tabs=3, on_batch=None):
     """
     Collect Vayal Agro price history records.
 
-    This collector always returns in-memory records only. Persistence is owned by
-    the ETL pipeline final stages in main.py.
+    This collector supports optional incremental on_batch callbacks for real-time
+    streaming persistence to MongoDB & Google Sheets.
     """
     if persist is not None:
         logger.warning("The persist argument is deprecated and ignored by the ETL collector.")
@@ -137,11 +137,12 @@ async def scrape_vayal_flowers(force=False, persist=None, source_url=None, concu
             # Wait until Category dropdown has options
             await _wait_for_dropdowns(page)
 
-            direct_records = await _collect_direct_links(context, page, tab_semaphore, seen_hrefs, scraped_today_keys, force)
+            direct_records = await _collect_direct_links(context, page, tab_semaphore, seen_hrefs, scraped_today_keys, force, on_batch=on_batch)
             all_records.extend(direct_records)
 
-            form_records = await _collect_form_results(context, page, tab_semaphore, base_url, seen_hrefs, scraped_today_keys, force)
+            form_records = await _collect_form_results(context, page, tab_semaphore, base_url, seen_hrefs, scraped_today_keys, force, on_batch=on_batch)
             all_records.extend(form_records)
+
         except Exception as exc:
             logger.error("Global scraper run exception encountered: %s", exc)
             traceback.print_exc()
@@ -159,7 +160,7 @@ async def scrape_vayal_flowers(force=False, persist=None, source_url=None, concu
     return all_records
 
 
-async def _collect_direct_links(context, page, semaphore: asyncio.Semaphore, seen_hrefs: set, scraped_today_keys: set, force: bool):
+async def _collect_direct_links(context, page, semaphore: asyncio.Semaphore, seen_hrefs: set, scraped_today_keys: set, force: bool, on_batch=None):
     logger.info("Starting direct link traversal mode.")
     records = []
     unique_links = []
@@ -175,11 +176,17 @@ async def _collect_direct_links(context, page, semaphore: asyncio.Semaphore, see
         for link_meta in unique_links
     ]
     for result in await asyncio.gather(*tasks):
-        records.extend(result)
+        if result:
+            records.extend(result)
+            if on_batch:
+                try:
+                    await on_batch(result)
+                except Exception as e:
+                    logger.warning("Error in on_batch handler: %s", e)
     return records
 
 
-async def _collect_form_results(context, page, semaphore: asyncio.Semaphore, base_url: str, seen_hrefs: set, scraped_today_keys: set, force: bool):
+async def _collect_form_results(context, page, semaphore: asyncio.Semaphore, base_url: str, seen_hrefs: set, scraped_today_keys: set, force: bool, on_batch=None):
     logger.info("Starting dropdown form traversal mode.")
     records = []
 
@@ -203,12 +210,15 @@ async def _collect_form_results(context, page, semaphore: asyncio.Semaphore, bas
             seen_hrefs,
             scraped_today_keys,
             force,
+            on_batch=on_batch,
         )
         records.extend(category_records)
     return records
 
 
-async def _collect_category_results(context, page, semaphore: asyncio.Semaphore, base_url: str, category: str, seen_hrefs: set, scraped_today_keys: set, force: bool):
+async def _collect_category_results(context, page, semaphore: asyncio.Semaphore, base_url: str, category: str, seen_hrefs: set, scraped_today_keys: set, force: bool, on_batch=None):
+    sys.stdout.write(f"\n[SCRAPER] 📂 Category: '{category}'\n")
+    sys.stdout.flush()
     logger.info("Scanning districts for category %s.", category)
     records = []
 
@@ -235,12 +245,15 @@ async def _collect_category_results(context, page, semaphore: asyncio.Semaphore,
             seen_hrefs,
             scraped_today_keys,
             force,
+            on_batch=on_batch,
         )
         records.extend(district_records)
     return records
 
 
-async def _collect_district_results(context, page, semaphore: asyncio.Semaphore, base_url: str, category: str, district: str, seen_hrefs: set, scraped_today_keys: set, force: bool):
+async def _collect_district_results(context, page, semaphore: asyncio.Semaphore, base_url: str, category: str, district: str, seen_hrefs: set, scraped_today_keys: set, force: bool, on_batch=None):
+    sys.stdout.write(f"[SCRAPER] 📍 District: '{district}' (Category: {category})...\n")
+    sys.stdout.flush()
     logger.info("Scanning category=%s district=%s.", category, district)
     records = []
 
@@ -279,7 +292,13 @@ async def _collect_district_results(context, page, semaphore: asyncio.Semaphore,
                 seen_hrefs.add(link_meta["href"])
                 tasks.append(_scrape_link_history(context, semaphore, link_meta, category, scraped_today_keys, force, district))
             for result in await asyncio.gather(*tasks):
-                records.extend(result)
+                if result:
+                    records.extend(result)
+                    if on_batch:
+                        try:
+                            await on_batch(result)
+                        except Exception as e:
+                            logger.warning("Error in on_batch handler: %s", e)
 
             if page_num >= 20 or not await click_next_page(page):
                 break
