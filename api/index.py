@@ -232,7 +232,10 @@ class handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/")
         if path == "/api/sync/trigger":
-            auth_secret = os.getenv("AUTOMATION_SECRET", "harvesthub_automation_secret_2026")
+            auth_secret = os.getenv("AUTOMATION_SECRET")
+            if not auth_secret:
+                self._json(403, {"status": "error", "detail": "Automation sync is disabled."})
+                return
             provided = self.headers.get("X-Automation-Secret") or ""
             if not provided and self.headers.get("Authorization", "").startswith("Bearer "):
                 provided = self.headers.get("Authorization", "")[7:]
@@ -253,7 +256,7 @@ class handler(BaseHTTPRequestHandler):
         try:
             records, cached = _get_records(force=force)
         except Exception as exc:
-            self._json(500, {"status": "error", "detail": str(exc)})
+            self._json(500, {"status": "error", "detail": "Data retrieval failed."})
             return
 
 
@@ -308,7 +311,10 @@ class handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
-        self.send_header("Access-Control-Allow-Origin", "*")
+        allowed_origin = os.getenv("ALLOWED_ORIGIN", "*")
+        self.send_header("Access-Control-Allow-Origin", allowed_origin)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
         self.end_headers()
         self.wfile.write(payload)
 

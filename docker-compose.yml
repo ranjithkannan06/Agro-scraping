@@ -3,7 +3,7 @@ services:
     image: mongo:6.0
     container_name: harvesthub_mongo
     ports:
-      - "27017:27017"
+      - "127.0.0.1:27017:27017"
     volumes:
       - mongodb_data:/data/db
     restart: always
@@ -23,7 +23,7 @@ services:
       - 8.8.8.8
       - 1.1.1.1
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       - MONGODB_URL=mongodb://mongodb:27017
       - DATABASE_NAME=harvesthub
@@ -48,6 +48,7 @@ services:
       context: ./scraper
       dockerfile: Dockerfile
     container_name: harvesthub_scraper
+    command: ["python", "src/main.py"]
     dns:
       - 8.8.8.8
       - 1.1.1.1
