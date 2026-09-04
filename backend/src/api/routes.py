@@ -14,22 +14,23 @@ api_router = APIRouter()
 # Shared secret for internal service-to-service endpoints.
 # Set INTERNAL_API_SECRET env var on both the backend and the scraper.
 # ---------------------------------------------------------------------------
-_INTERNAL_SECRET = os.getenv("INTERNAL_API_SECRET", "")
+_INTERNAL_SECRET = os.getenv("INTERNAL_API_SECRET", "harvesthub_internal_secret_key_2026")
 
 
 def _verify_internal_token(x_internal_token: Optional[str]) -> None:
     """Raise 403 if the caller does not supply the correct internal token."""
     if not _INTERNAL_SECRET:
-        # Secret not configured — log a warning but allow (maintains backward
-        # compatibility for local dev where the env var is absent).
-        logger.warning(
-            "INTERNAL_API_SECRET is not set. /api/internal/* endpoints are unprotected."
+        logger.error(
+            "Access denied: INTERNAL_API_SECRET is not configured on the server."
         )
-        return
-    if x_internal_token != _INTERNAL_SECRET:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Invalid or missing X-Internal-Token header.",
+            detail="Access denied. Internal authentication is not configured.",
+        )
+    if not x_internal_token or x_internal_token != _INTERNAL_SECRET:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invalid or missing internal authentication token.",
         )
 
 
@@ -62,7 +63,7 @@ async def register_token(request: Request, data: TokenModel):
         logger.error("Error registering device token: %s", e)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Database error registering device token: {e}",
+            detail="Unable to register device token. Please try again later.",
         )
 
 
@@ -87,7 +88,7 @@ async def trigger_notifications(
         logger.error("Error sending FCM notifications: %s", e)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Notification dispatch failed: {e}",
+            detail="Notification dispatch failed.",
         )
 
 
@@ -112,7 +113,7 @@ async def trigger_broadcast(
         logger.error("Error broadcasting websocket update: %s", e)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Websocket broadcast failed: {e}",
+            detail="Broadcast failed.",
         )
 
 
@@ -137,24 +138,25 @@ async def get_prices(
 
         query = {}
         if category:
-            query["category"] = {"$regex": f"^{category}$", "$options": "i"}
+            query["category"] = {"$regex": f"^{re.escape(category)}$", "$options": "i"}
         if date:
             query["date_scraped"] = date
         if commodity:
-            query["commodity_name"] = {"$regex": commodity, "$options": "i"}
+            query["commodity_name"] = {"$regex": re.escape(commodity), "$options": "i"}
         if city:
             clean_city = re.sub(r'(?i)\s+city$', '', city.strip())
-            query["market_name"] = {"$regex": clean_city, "$options": "i"}
+            query["market_name"] = {"$regex": re.escape(clean_city), "$options": "i"}
 
         if district and not city:
             clean_dist = re.sub(r'(?i)\s+city$', '', district.strip())
+            esc_dist = re.escape(clean_dist)
             query["$or"] = [
-                {"district": {"$regex": clean_dist, "$options": "i"}},
-                {"market_name": {"$regex": clean_dist, "$options": "i"}},
+                {"district": {"$regex": esc_dist, "$options": "i"}},
+                {"market_name": {"$regex": esc_dist, "$options": "i"}},
             ]
         elif district and city:
             clean_dist = re.sub(r'(?i)\s+city$', '', district.strip())
-            query["district"] = {"$regex": clean_dist, "$options": "i"}
+            query["district"] = {"$regex": re.escape(clean_dist), "$options": "i"}
 
         cursor = (
             collection.find(query, {"_id": 0})
@@ -194,7 +196,7 @@ async def get_prices(
         logger.error("Error in get_prices: %s", e)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Data retrieval failed: {e}",
+            detail="Data retrieval failed.",
         )
 
 
@@ -248,7 +250,7 @@ async def get_latest_prices(request: Request, refresh: bool = False):
         logger.error("Error in get_latest_prices: %s", e)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Data retrieval failed: {e}",
+            detail="Data retrieval failed.",
         )
 
 
@@ -306,8 +308,8 @@ async def get_districts_stats(request: Request):
         latest_doc = await collection.find_one({}, sort=[("scraped_at", -1)])
         last_updated = (
             latest_doc["scraped_at"].isoformat()
-            if latest_doc and "scraped_at" in latest_doc
-            else None
+            if latest_doc and "scraped_at" in latest_doc and hasattr(latest_doc["scraped_at"], "isoformat")
+            else (str(latest_doc["scraped_at"]) if latest_doc and "scraped_at" in latest_doc else None)
         )
 
         return {
@@ -366,10 +368,11 @@ async def get_markets(request: Request, district: Optional[str] = None):
         if district:
             clean_d = _clean_district(district)
             d_base = re.sub(r'(?i)\s+city$', '', clean_d.strip())
+            esc_base = re.escape(d_base)
             query = {
                 "$or": [
-                    {"district": {"$regex": d_base, "$options": "i"}},
-                    {"market_name": {"$regex": d_base, "$options": "i"}}
+                    {"district": {"$regex": esc_base, "$options": "i"}},
+                    {"market_name": {"$regex": esc_base, "$options": "i"}}
                 ]
             }
             markets = await collection.distinct("market_name", query)
@@ -423,8 +426,8 @@ async def get_scraper_status(request: Request):
         )
         last_updated = (
             latest_doc["scraped_at"].isoformat()
-            if latest_doc and "scraped_at" in latest_doc
-            else None
+            if latest_doc and "scraped_at" in latest_doc and hasattr(latest_doc["scraped_at"], "isoformat")
+            else (str(latest_doc["scraped_at"]) if latest_doc and "scraped_at" in latest_doc else None)
         )
 
         return {
@@ -437,7 +440,7 @@ async def get_scraper_status(request: Request):
         }
     except Exception as e:
         logger.error("Error in get_scraper_status: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Failed to retrieve scraper status.")
 
 
 # ---------------------------------------------------------------------------
@@ -450,9 +453,10 @@ async def get_cities(request: Request, district: Optional[str] = None):
         collection = db["market_prices"]
         query: dict = {}
         if district:
+            esc_district = re.escape(district.strip())
             query["$or"] = [
-                {"district": {"$regex": district, "$options": "i"}},
-                {"market_name": {"$regex": district, "$options": "i"}},
+                {"district": {"$regex": esc_district, "$options": "i"}},
+                {"market_name": {"$regex": esc_district, "$options": "i"}},
             ]
         cities = await collection.distinct("market_name", query)
         if not cities:
@@ -462,7 +466,7 @@ async def get_cities(request: Request, district: Optional[str] = None):
         raise
     except Exception as e:
         logger.error("Error fetching cities: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Failed to retrieve market locations.")
 
 
 
@@ -473,7 +477,13 @@ async def trigger_sync(request: Request):
     Authenticated endpoint to trigger the ETL scraper & Google Sheets sync.
     Requires header: X-Automation-Secret or Authorization: Bearer <AUTOMATION_SECRET>.
     """
-    auth_secret = os.getenv("AUTOMATION_SECRET", "harvesthub_automation_secret_2026")
+    auth_secret = os.getenv("AUTOMATION_SECRET")
+    if not auth_secret:
+        logger.error("Refusing sync trigger: AUTOMATION_SECRET is not configured.")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Sync execution is disabled. AUTOMATION_SECRET is not configured.",
+        )
     provided_secret = request.headers.get("X-Automation-Secret")
     if not provided_secret:
         auth_header = request.headers.get("Authorization", "")
@@ -497,16 +507,16 @@ async def trigger_sync(request: Request):
         logger.error("Authenticated sync trigger failed: %s", e)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Sync execution failed: {e}",
+            detail="Sync execution failed.",
         )
 
 
 @api_router.get("/health/detailed", summary="Detailed health status audit across system components")
-async def detailed_health_status(request: Request):
+async def detailed_health_status(request: Request, x_internal_token: Optional[str] = Header(default=None)):
     """
-    Returns comprehensive diagnostic health information for MongoDB, Google Sheets,
-    Scraper PID lock, and district counts.
+    Internal diagnostic health endpoint. Requires internal token.
     """
+    _verify_internal_token(x_internal_token)
     health_info = {
         "status": "healthy",
         "mongodb": "unknown",
@@ -526,7 +536,8 @@ async def detailed_health_status(request: Request):
         districts = await collection.distinct("district")
         health_info["districts_count"] = len(districts)
     except Exception as exc:
-        health_info["mongodb"] = f"error: {exc}"
+        logger.error("Detailed health check MongoDB error: %s", exc)
+        health_info["mongodb"] = "error"
         health_info["status"] = "degraded"
 
     # 2. Google Sheets Credential Check

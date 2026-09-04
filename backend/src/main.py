@@ -50,7 +50,10 @@ async def trigger_startup_initial_sync():
     """Background startup task to run initial scrape if running in local host mode with Playwright available."""
     try:
         if os.path.exists("/.dockerenv"):
-            logger.info("[STARTUP] Docker container environment detected. Scraper worker container 'harvesthub_scraper' manages scraping.")
+            logger.info("[STARTUP] Docker environment detected. Scraper container manages scheduled scraping.")
+            return
+        if os.getenv("DISABLE_STARTUP_SCRAPE", "").lower() in ("true", "1"):
+            logger.info("[STARTUP] Standalone scraper service configured. Skipping initial in-process scrape.")
             return
         logger.info("[STARTUP] Triggering initial startup data sync...")
         root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -58,7 +61,7 @@ async def trigger_startup_initial_sync():
         sys.path.insert(0, os.path.join(root_dir, "scraper", "src"))
         from scraper.src.main import run_pipeline
         summary = await run_pipeline(force=False)
-        logger.info("[STARTUP] Initial sync completed successfully: %s", summary)
+        logger.info("[STARTUP] Initial sync completed successfully.")
     except Exception as exc:
         logger.warning("[STARTUP] Initial local scrape skipped non-fatally: %s", exc)
 
@@ -80,16 +83,25 @@ async def lifespan(app: FastAPI):
     # 1. MongoDB Health Audit
     try:
         await app.mongodb_client.admin.command("ping")
-        logger.info("[STARTUP] MongoDB connection ✓ (db=%s)", settings.DATABASE_NAME)
+        logger.info("[STARTUP] MongoDB connection validated.")
     except Exception as exc:
-        logger.error("[STARTUP] MongoDB connection FAILED: %s", exc)
+        logger.error("[STARTUP] MongoDB connection failed.")
 
     # 2. Google Sheets Credential Audit
-    creds_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "firebase-service-account.json"))
-    if os.path.exists(creds_path) and os.path.getsize(creds_path) > 0:
-        logger.info("[STARTUP] Google Sheets credentials ✓ (%s)", creds_path)
+    creds_found = False
+    for cred_candidate in [
+        os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "firebase-service-account.json")),
+        "/app/firebase-service-account.json",
+        "firebase-service-account.json",
+    ]:
+        if cred_candidate and os.path.exists(cred_candidate) and os.path.getsize(cred_candidate) > 0:
+            creds_found = True
+            break
+
+    if creds_found:
+        logger.info("[STARTUP] Google Sheets credentials validated.")
     else:
-        logger.warning("[STARTUP] Google Sheets credentials missing at %s. Sheets sync will retry automatically when credentials exist.", creds_path)
+        logger.warning("[STARTUP] Google Sheets credentials not detected. Service will retry when credentials exist.")
 
     # 3. Trigger initial startup sync in background task
     import asyncio
@@ -103,12 +115,19 @@ async def lifespan(app: FastAPI):
 
 # ---------------------------------------------------------------------------
 # FastAPI application
+# In production, Swagger/OpenAPI documentation endpoints are disabled
 # ---------------------------------------------------------------------------
+_is_prod = os.getenv("ENVIRONMENT", "development").lower() == "production"
+_enable_docs = os.getenv("ENABLE_API_DOCS", "false" if _is_prod else "true").lower() in ("true", "1")
+
 app = FastAPI(
     title="HarvestHub API",
     description="Backend API for HarvestHub agricultural price tracking",
     version="1.0.0",
     lifespan=lifespan,
+    docs_url="/docs" if _enable_docs else None,
+    redoc_url="/redoc" if _enable_docs else None,
+    openapi_url="/openapi.json" if _enable_docs else None,
 )
 
 @app.middleware("http")
@@ -126,20 +145,24 @@ async def rate_limit_middleware(request, call_next):
 
 # ---------------------------------------------------------------------------
 # CORS
-# allow_credentials=True with allow_origins=["*"] is rejected by browsers
-# (CORS spec violation). For a public read API we simply drop credentials,
-# which lets any origin read data without exposing cookies/auth headers.
-# Restrict ALLOWED_ORIGINS via env var for stricter deployments.
+# Restricted to configured or safe local origins. Never default to wildcard.
 # ---------------------------------------------------------------------------
 _raw_origins = os.getenv("ALLOWED_ORIGINS", "")
-ALLOWED_ORIGINS: list[str] = [o.strip() for o in _raw_origins.split(",") if o.strip()] or ["*"]
+ALLOWED_ORIGINS: list[str] = [o.strip() for o in _raw_origins.split(",") if o.strip()]
+if not ALLOWED_ORIGINS:
+    ALLOWED_ORIGINS = [
+        "http://localhost",
+        "http://127.0.0.1",
+        "http://localhost:8000",
+        "http://127.0.0.1:8000",
+    ]
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
-    allow_credentials=False,   # must be False when allow_origins contains "*"
+    allow_credentials=False,
     allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["Content-Type", "Authorization", "X-Internal-Token"],
+    allow_headers=["Content-Type", "Authorization", "X-Internal-Token", "X-Automation-Secret"],
 )
 
 # ---------------------------------------------------------------------------
