@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import random
+import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List
@@ -282,6 +283,10 @@ async def scrape_detail_page(page, detail_url, category, commodity_name, market_
                     "category": category,
                 }
             )
+        if records:
+            r0 = records[0]
+            sys.stdout.write(f"  [SCRAPED] 🌾 {r0.get('district')} -> {r0.get('market_name')} | {r0.get('commodity_name')}: ₹{r0.get('price')}/{r0.get('unit')} ({r0.get('date_scraped')}) - {len(records)} entries\n")
+            sys.stdout.flush()
         logger.info("Extracted %s history records from %s", len(records), detail_url)
     except Exception as exc:
         logger.error("Error scraping detail page %s: %s", detail_url, exc)
