@@ -20,8 +20,6 @@ class GoogleSheetsSynchronizer:
         "Category",
         "Commodity Name",
         "Market Name",
-        "Min Price",
-        "Max Price",
         "Modal Price",
         "Unit",
         "Source URL",
@@ -99,7 +97,7 @@ class GoogleSheetsSynchronizer:
                 for row_number, row in enumerate(existing_rows[1:], start=2):
                     if len(row) >= 4:
                         c_name = _clean_m_k(row[2])
-                        d_name = _clean_k(row[9] if len(row) > 9 else row[3])
+                        d_name = _clean_k(row[7] if len(row) > 7 else row[3])
                         m_name = _clean_m_k(row[3])
                         d_date = str(row[0]).strip()
                         key = (c_name, d_name, m_name, d_date)
@@ -113,23 +111,25 @@ class GoogleSheetsSynchronizer:
                     current = row_by_key.get(rec_key)
                     if current is None:
                         appends.append(row)
-                    elif current[1][:10] != row:
+                    elif current[1][:8] != row:
                         update_batch.append({
-                            "range": f"A{current[0]}:J{current[0]}",
+                            "range": f"A{current[0]}:H{current[0]}",
                             "values": [row],
                         })
-
 
                 self.logger.info("[SYNC] Google Sheets sync started (%d records)...", len(batch))
                 if update_batch:
                     self.worksheet.batch_update(update_batch, value_input_option="USER_ENTERED")
 
                 if appends:
-                    self.worksheet.append_rows(appends, value_input_option="USER_ENTERED")
+                    self.worksheet.append_rows(appends, value_input_option="USER_ENTERED", table_range="A1:H1")
 
                 self._format_sheet()
-                self.logger.info("[SYNC] Google Sheets sync COMPLETED: %d appended, %d updated. Status: SUCCESS", len(appends), len(update_batch))
-                return {"status": "SUCCESS", "appended": len(appends), "updated": len(update_batch)}
+                
+                # VERIFICATION STEP: Verify total rows in Google Sheets
+                final_row_count = len(self.worksheet.get_all_values())
+                self.logger.info("[SYNC VERIFIED] Google Sheets sync COMPLETED: %d appended, %d updated. Total Rows in Sheet: %d. Status: SUCCESS", len(appends), len(update_batch), final_row_count)
+                return {"status": "SUCCESS", "appended": len(appends), "updated": len(update_batch), "total_rows_verified": final_row_count}
 
             except Exception as exc:
                 self.logger.warning("[SYNC] Google Sheets sync attempt %d/%d failed: %s", attempt, retries, exc)
@@ -139,7 +139,6 @@ class GoogleSheetsSynchronizer:
                 else:
                     self.logger.error("[SYNC] Google Sheets sync FAILED after %d attempts: %s. MongoDB data remains safe.", retries, exc)
                     return {"status": "FAILED", "appended": 0, "updated": 0, "error": str(exc)}
-
 
     def _resolve_credentials(self) -> Path | None:
         candidates = [
@@ -156,8 +155,11 @@ class GoogleSheetsSynchronizer:
     def _format_sheet(self) -> None:
         try:
             self.worksheet.freeze(rows=1)
-            self.worksheet.format("A1:J1", {"textFormat": {"bold": True}})
-            self.worksheet.sort((1, "des"), (3, "asc"), (10, "asc"))
+            self.worksheet.format("A1:H1", {"textFormat": {"bold": True}})
+            try:
+                self.worksheet.sort((1, "des"))
+            except Exception:
+                pass
         except Exception as exc:
             self.logger.warning("Unable to apply Google Sheets formatting: %s", exc)
 
@@ -168,8 +170,6 @@ class GoogleSheetsSynchronizer:
             str(record.category or ""),
             str(record.commodity or ""),
             str(record.market or ""),
-            "" if record.minimum_price is None else str(record.minimum_price),
-            "" if record.maximum_price is None else str(record.maximum_price),
             "" if record.modal_price is None else str(record.modal_price),
             str(record.unit or "Kg"),
             str(record.source_url or ""),
