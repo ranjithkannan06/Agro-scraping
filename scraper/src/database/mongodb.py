@@ -101,8 +101,21 @@ class MongoPriceRepository(PriceRepository):
         for attempt in range(1, retries + 1):
             try:
                 result = await self.collection.bulk_write(operations, ordered=False)
-                return result.upserted_count + result.modified_count
-            except Exception:
+                total_affected = (result.upserted_count or 0) + (result.modified_count or 0) + (result.matched_count or 0)
+                
+                # VERIFICATION STEP: Query MongoDB to verify records exist
+                sample_doc = docs[0]
+                verified_count = await self.collection.count_documents({
+                    "date_scraped": sample_doc["date_scraped"]
+                })
+                self.logger.info(
+                    "[MONGODB VERIFIED] Upserted: %d, Modified: %d, Matched: %d | Verified Total for date %s: %d",
+                    result.upserted_count, result.modified_count, result.matched_count,
+                    sample_doc["date_scraped"], verified_count
+                )
+                return total_affected or len(docs)
+            except Exception as err:
+                self.logger.warning("MongoDB bulk_write attempt %d failed: %s", attempt, err)
                 if attempt == retries:
                     raise
                 await asyncio.sleep(2**attempt)

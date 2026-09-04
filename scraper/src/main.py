@@ -18,6 +18,8 @@ if sys.platform == "win32":
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
+from typing import List
+
 from analytics.analytics import AnalyticsEngine
 from analytics.reports import write_report
 from config.settings import PipelineSettings
@@ -27,6 +29,7 @@ from exporters.csv_exporter import CsvExporter
 from exporters.excel_exporter import ExcelExporter
 from exporters.json_exporter import JsonExporter
 from logger.logger import configure_logging
+from models.commodity import CommodityRecord, RawCommodity
 from notifications.backend import BackendNotifier
 from parser.collector import VayalCollector
 from sheets.google_sheets import GoogleSheetsSynchronizer
@@ -65,13 +68,63 @@ async def run_pipeline(force: bool = False) -> dict:
         pipeline_logger.info("Pipeline started", extra={"extra_data": resources.delta()})
         await repository.ensure_indexes()
 
-        raw_records = await VayalCollector(settings.source_url, settings.concurrent_tabs).collect(force=force)
+        sheets_sync = GoogleSheetsSynchronizer(
+            settings.google_sheet_id,
+            settings.google_credentials_file,
+            pipeline_logger,
+        )
+        validator = CommodityValidator(settings.valid_values)
+        transformer = CommodityTransformer()
+        notifier = BackendNotifier(settings.backend_internal_url, pipeline_logger)
+
+        sheets_buffer: List[CommodityRecord] = []
+        last_sheets_sync_time = time.time()
+        incremental_upserted = 0
+
+        async def _stream_batch_persistence(raw_batch: List[RawCommodity]):
+            nonlocal sheets_buffer, last_sheets_sync_time, incremental_upserted
+            if not raw_batch:
+                return
+            valid_b, _ = validator.validate(raw_batch)
+            if not valid_b:
+                return
+            transformed_b = transformer.transform(valid_b)
+            if not transformed_b:
+                return
+
+            try:
+                upserted = await repository.bulk_upsert(transformed_b, retries=settings.retry_attempts)
+                incremental_upserted += upserted
+                sys.stdout.write(f"  [STORAGE] 💾 Persisted {len(transformed_b)} records to MongoDB (Live update for localhost:8000)\n")
+                sys.stdout.flush()
+                await notifier.publish(transformed_b)
+            except Exception as e:
+                pipeline_logger.warning("Streaming MongoDB upsert error: %s", e)
+
+            sheets_buffer.extend(transformed_b)
+            # Sync to Google Sheets when batch is >= 100 records or > 90 seconds elapsed
+            if len(sheets_buffer) >= 100 or (time.time() - last_sheets_sync_time > 90):
+                to_sync = sheets_buffer[:]
+                sheets_buffer.clear()
+                last_sheets_sync_time = time.time()
+                try:
+                    sys.stdout.write(f"  [STORAGE] 📊 Syncing {len(to_sync)} records to Google Sheets...\n")
+                    sys.stdout.flush()
+                    res = sheets_sync.sync(to_sync)
+                    sys.stdout.write(f"  [STORAGE] ✓ Google Sheets updated: {res}\n")
+                    sys.stdout.flush()
+                except Exception as e:
+                    pipeline_logger.warning("Streaming Google Sheets sync error: %s", e)
+
+        raw_records = await VayalCollector(settings.source_url, settings.concurrent_tabs).collect(
+            force=force,
+            on_batch=_stream_batch_persistence,
+        )
         pipeline_logger.info(
             "Collector completed",
             extra={"extra_data": {"records": len(raw_records), **resources.delta()}},
         )
 
-        validator = CommodityValidator(settings.valid_values)
         valid_raw, validation_report = validator.validate(raw_records)
         write_report(settings.output_root / "reports" / "validation_report.json", validation_report)
         pipeline_logger.info(
@@ -79,7 +132,7 @@ async def run_pipeline(force: bool = False) -> dict:
             extra={"extra_data": {"valid": len(valid_raw), "invalid": validation_report.invalid, **resources.delta()}},
         )
 
-        transformed = CommodityTransformer().transform(valid_raw)
+        transformed = transformer.transform(valid_raw)
         write_report(settings.output_root / "reports" / "failed_records.json", [
             issue.record for issue in validation_report.issues
         ])
@@ -118,26 +171,20 @@ async def run_pipeline(force: bool = False) -> dict:
         )
         pipeline_logger.info("Dashboard datasets completed", extra={"extra_data": resources.delta()})
 
-        # ---------------------------------------------------------------
-        # SYNC PHASE — Send the SAME transformed data to BOTH stores
-        # for perfect consistency between MongoDB and Google Sheets.
-        # MongoDB uses upsert (commodity+district+market+date) so
-        # duplicates are safely updated, not duplicated.
-        # ---------------------------------------------------------------
-        pipeline_logger.info("[SYNC] Sync phase started: %d transformed records to persist.", len(transformed))
-
-        pipeline_logger.info("[SYNC] MongoDB update started...")
+        # Final sync check — ensure full transformed set is completely reconciled
+        sys.stdout.write(f"\n[STORAGE] 💾 Ensuring all {len(transformed)} records reconciled in MongoDB...\n")
+        sys.stdout.flush()
         loaded_count = await repository.bulk_upsert(transformed, retries=settings.retry_attempts)
-        pipeline_logger.info("[SYNC] MongoDB update completed: %d records upserted.", loaded_count)
+        sys.stdout.write(f"[STORAGE] ✓ MongoDB reconciled: {loaded_count} records upserted.\n")
+        sys.stdout.flush()
 
-        pipeline_logger.info("[SYNC] Google Sheets sync started...")
-        sheets_result = GoogleSheetsSynchronizer(
-            settings.google_sheet_id,
-            settings.google_credentials_file,
-            pipeline_logger,
-        ).sync(transformed)
+        sys.stdout.write(f"[STORAGE] 📊 Reconciling Google Sheets with full dataset...\n")
+        sys.stdout.flush()
+        sheets_result = sheets_sync.sync(transformed)
+        sys.stdout.write(f"[STORAGE] ✓ Google Sheets reconciled: {sheets_result}\n\n")
+        sys.stdout.flush()
 
-        await BackendNotifier(settings.backend_internal_url, pipeline_logger).publish(new_records)
+        await notifier.publish(new_records)
 
         duration = round(time.perf_counter() - start_time, 2)
         sheets_ok = isinstance(sheets_result, dict) and sheets_result.get("status") == "SUCCESS"
@@ -203,41 +250,51 @@ def acquire_pid_lock() -> bool:
     except Exception:
         return True
 
+def release_pid_lock() -> None:
+    try:
+        if os.path.exists(SCRAPER_PID_FILE):
+            os.remove(SCRAPER_PID_FILE)
+    except Exception:
+        pass
+
 async def main_scheduler(force: bool = False) -> None:
     if not acquire_pid_lock():
         logger.warning("[SAFETY] Another scraper process is already active. Exiting duplicate worker.")
         return
 
-    logger.info("HarvestHub Scraper — starting scheduler service (2×/day mode)")
-    lock = asyncio.Lock()
-
-
-    async def _safe_job(force: bool = False) -> None:
-        if lock.locked():
-            logger.warning("Previous scraping run is still in progress. Skipping this trigger.")
-            return
-        async with lock:
-            await scheduled_job(force=force)
-
-    scheduler = AsyncIOScheduler()
-    # Run every 30 mins between 10:00 AM and 12:00 PM IST
-    # 10:00 AM IST = 04:30 UTC, 10:30 = 05:00, 11:00 = 05:30, 11:30 = 06:00
-    scheduler.add_job(_safe_job, "cron", hour="4-6", minute="0,30", id="ist_window_run")
-
-    scheduler.start()
-    logger.info("Scheduler started. Jobs: 04:00 UTC and 09:00 UTC daily.")
-
-    # Run immediately on startup to seed the database (pass through force flag)
-    await _safe_job(force=force)
-
-    # Keep the event loop alive.  Use a long-sleeping task rather than a
-    # bare `while True` so KeyboardInterrupt / SystemExit can propagate cleanly.
     try:
-        while True:
-            await asyncio.sleep(3600)
-    except (asyncio.CancelledError, KeyboardInterrupt):
-        scheduler.shutdown(wait=False)
-        logger.info("Scheduler shut down cleanly.")
+        logger.info("HarvestHub Scraper — starting scheduler service (2×/day mode)")
+        lock = asyncio.Lock()
+
+
+        async def _safe_job(force: bool = False) -> None:
+            if lock.locked():
+                logger.warning("Previous scraping run is still in progress. Skipping this trigger.")
+                return
+            async with lock:
+                await scheduled_job(force=force)
+
+        scheduler = AsyncIOScheduler()
+        # Scheduled window runs (IST 10:00-12:00) + continuous 4-hour automated syncs
+        scheduler.add_job(_safe_job, "cron", hour="4-6", minute="0,30", id="ist_window_run")
+        scheduler.add_job(_safe_job, "interval", hours=4, id="recurring_4h_sync")
+
+        scheduler.start()
+        logger.info("Scheduler active: Auto-scraping every 4 hours + IST morning window. Outputting to MongoDB and Google Sheets.")
+
+        # Run immediately on startup to seed the database (pass through force flag)
+        await _safe_job(force=force)
+
+        # Keep the event loop alive.  Use a long-sleeping task rather than a
+        # bare `while True` so KeyboardInterrupt / SystemExit can propagate cleanly.
+        try:
+            while True:
+                await asyncio.sleep(3600)
+        except (asyncio.CancelledError, KeyboardInterrupt):
+            scheduler.shutdown(wait=False)
+            logger.info("Scheduler shut down cleanly.")
+    finally:
+        release_pid_lock()
 
 
 # ---------------------------------------------------------------------------
@@ -267,3 +324,5 @@ if __name__ == "__main__":
             asyncio.run(main_scheduler(force=args.force))
     except (KeyboardInterrupt, SystemExit):
         logger.info("Scraper service stopped cleanly.")
+    finally:
+        release_pid_lock()
