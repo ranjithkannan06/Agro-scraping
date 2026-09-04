@@ -21,6 +21,8 @@ __pycache__/
 env/
 venv/
 .venv/
+.venv_wsl/
+data_backup/
 ENV/
 pip-log.txt
 pip-delete-this-directory.txt
@@ -73,12 +75,18 @@ vayal_dump.html
 *.html.bak
 random.txt
 
+*.pid
+.wsl_*.pid
+.scraper.pid
+
 # ── Scraper runtime artifacts (never commit) ──────────────────
 scraper/logs/
 scraper/outputs/
 scraper/scraper.log
 scraper/scheduler.log
 scraper/failed_pages/
+failed_pages/
+
 
 # ── Development-only directories ──────────────────────────────
 scratch/
