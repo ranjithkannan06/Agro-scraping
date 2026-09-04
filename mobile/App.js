@@ -9,7 +9,7 @@ import * as ExpoSplashScreen from 'expo-splash-screen';
 import SplashScreen from './src/components/SplashScreen';
 import { View } from 'react-native';
 
-const API_URL = 'http://10.178.10.188:8000/api';
+const API_URL = process.env.EXPO_PUBLIC_API_URL || 'http://localhost:8000/api';
 
 // Keep the native splash screen visible while we initialize
 ExpoSplashScreen.preventAutoHideAsync();

@@ -5,8 +5,8 @@ import { io } from 'socket.io-client';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 
-const API_URL = 'http://10.178.10.188:8000/api'; // Android Emulator localhost
-const WS_URL = 'ws://10.178.10.188:8000/ws/prices';
+const API_URL = process.env.EXPO_PUBLIC_API_URL || 'http://localhost:8000/api';
+const WS_URL = process.env.EXPO_PUBLIC_WS_URL || 'ws://localhost:8000/ws/prices';
 
 export default function LivePricesScreen() {
   const [prices, setPrices] = useState([]);

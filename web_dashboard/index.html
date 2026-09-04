@@ -860,7 +860,7 @@
                     renderData(true);
                 }
             } catch (err) {
-                showStatus("Failed to contact the backend engine. Please check if uvicorn is running on http://127.0.0.1:8000", true);
+                showStatus("Unable to connect to the market prices server. Please try again shortly.", true);
                 allPrices = [];
                 renderData(true);
             }
