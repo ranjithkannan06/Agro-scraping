@@ -96,6 +96,72 @@ async def _wait_for_dropdowns(page, max_wait_ms: int = 15000) -> bool:
 
 
 
+CHROMIUM_ARGS = [
+    "--no-sandbox",
+    "--disable-setuid-sandbox",
+    "--disable-dev-shm-usage",
+    "--disable-gpu",
+    "--disable-extensions",
+    "--disable-background-networking",
+    "--disable-sync",
+    "--disable-translate",
+    "--hide-scrollbars",
+    "--metrics-recording-only",
+    "--mute-audio",
+    "--no-first-run",
+    "--renderer-process-limit=2",
+    "--js-flags=--max-old-space-size=512",
+]
+
+
+class BrowserSession:
+    def __init__(self, playwright):
+        self.playwright = playwright
+        self.browser = None
+        self.context = None
+        self.page = None
+
+    async def initialize(self):
+        await self.close()
+        self.browser = await self.playwright.chromium.launch(
+            headless=True,
+            args=CHROMIUM_ARGS,
+        )
+        self.context = await self.browser.new_context(
+            user_agent=random.choice(VAYAL_USER_AGENTS),
+            viewport={"width": 1920, "height": 1080},
+        )
+        self.page = await self.context.new_page()
+        return self.page
+
+    async def recycle(self):
+        """Cleanly restart browser to free all Chromium memory and caches."""
+        logger.info("[PERF] Recycling Playwright Chromium browser to free memory...")
+        gc.collect()
+        return await self.initialize()
+
+    async def close(self):
+        if self.page:
+            try:
+                await self.page.close()
+            except Exception:
+                pass
+            self.page = None
+        if self.context:
+            try:
+                await self.context.close()
+            except Exception:
+                pass
+            self.context = None
+        if self.browser:
+            try:
+                await self.browser.close()
+            except Exception:
+                pass
+            self.browser = None
+        gc.collect()
+
+
 async def scrape_vayal_flowers(force=False, persist=None, source_url=None, concurrent_tabs=3, on_batch=None):
     """
     Collect Vayal Agro price history records.
@@ -116,12 +182,8 @@ async def scrape_vayal_flowers(force=False, persist=None, source_url=None, concu
     tab_semaphore = asyncio.Semaphore(max(1, int(concurrent_tabs or 1)))
 
     async with async_playwright() as playwright:
-        browser = await playwright.chromium.launch(headless=True)
-        context = await browser.new_context(
-            user_agent=random.choice(VAYAL_USER_AGENTS),
-            viewport={"width": 1920, "height": 1080},
-        )
-        page = await context.new_page()
+        session = BrowserSession(playwright)
+        page = await session.initialize()
 
         try:
             base_url = source_url or os.getenv("SCRAPER_SOURCE_URL", "https://vayalagro.com/market-price")
@@ -137,17 +199,17 @@ async def scrape_vayal_flowers(force=False, persist=None, source_url=None, concu
             # Wait until Category dropdown has options
             await _wait_for_dropdowns(page)
 
-            direct_records = await _collect_direct_links(context, page, tab_semaphore, seen_hrefs, scraped_today_keys, force, on_batch=on_batch)
+            direct_records = await _collect_direct_links(session.context, page, tab_semaphore, seen_hrefs, scraped_today_keys, force, on_batch=on_batch)
             all_records.extend(direct_records)
 
-            form_records = await _collect_form_results(context, page, tab_semaphore, base_url, seen_hrefs, scraped_today_keys, force, on_batch=on_batch)
+            form_records = await _collect_form_results(session, tab_semaphore, base_url, seen_hrefs, scraped_today_keys, force, on_batch=on_batch)
             all_records.extend(form_records)
 
         except Exception as exc:
             logger.error("Global scraper run exception encountered: %s", exc)
             traceback.print_exc()
         finally:
-            await browser.close()
+            await session.close()
 
     duration = datetime.now() - start_time
     logger.info(
@@ -186,68 +248,94 @@ async def _collect_direct_links(context, page, semaphore: asyncio.Semaphore, see
     return records
 
 
-async def _collect_form_results(context, page, semaphore: asyncio.Semaphore, base_url: str, seen_hrefs: set, scraped_today_keys: set, force: bool, on_batch=None):
+async def _collect_form_results(session: BrowserSession, semaphore: asyncio.Semaphore, base_url: str, seen_hrefs: set, scraped_today_keys: set, force: bool, on_batch=None):
     logger.info("Starting dropdown form traversal mode.")
     records = []
 
-    try:
-        await page.goto(base_url, wait_until="networkidle", timeout=30000)
-    except Exception:
-        await page.goto(base_url, wait_until="domcontentloaded", timeout=30000)
-        await page.wait_for_timeout(3000)
-    await _wait_for_dropdowns(page)
-    if not await selectors_are_online(page):
-        logger.info("Dynamic search form dropdowns are offline. Form traversal skipped.")
-        return records
-
     for category in VAYAL_CATEGORIES:
-        category_records = await _collect_category_results(
-            context,
-            page,
-            semaphore,
-            base_url,
-            category,
-            seen_hrefs,
-            scraped_today_keys,
-            force,
-            on_batch=on_batch,
-        )
-        records.extend(category_records)
+        page = await session.recycle()
+        try:
+            await page.goto(base_url, wait_until="domcontentloaded", timeout=30000)
+            await page.wait_for_timeout(2000)
+            await _wait_for_dropdowns(page)
+            if not await selectors_are_online(page):
+                logger.info("Dynamic search form dropdowns are offline. Form traversal skipped.")
+                continue
+
+            category_records = await _collect_category_results(
+                session,
+                page,
+                semaphore,
+                base_url,
+                category,
+                seen_hrefs,
+                scraped_today_keys,
+                force,
+                on_batch=on_batch,
+            )
+            records.extend(category_records)
+        except Exception as exc:
+            logger.error("Error collecting category %s: %s", category, exc)
+            try:
+                await session.recycle()
+            except Exception:
+                pass
     return records
 
 
-async def _collect_category_results(context, page, semaphore: asyncio.Semaphore, base_url: str, category: str, seen_hrefs: set, scraped_today_keys: set, force: bool, on_batch=None):
+async def _collect_category_results(session: BrowserSession, page, semaphore: asyncio.Semaphore, base_url: str, category: str, seen_hrefs: set, scraped_today_keys: set, force: bool, on_batch=None):
     sys.stdout.write(f"\n[SCRAPER] 📂 Category: '{category}'\n")
     sys.stdout.flush()
     logger.info("Scanning districts for category %s.", category)
     records = []
 
-    await robust_action(page, "goto", base_url)
-    await _wait_for_dropdowns(page)
-    if not await wait_for_dropdown_options(page, "category"):
-        logger.warning("Category options failed to load for %s.", category)
-        return records
-    if not await select_dropdown_by_text(page, "category", category):
-        logger.warning("Category %s not found in dropdown.", category)
-        return records
-    if not await wait_for_dropdown_options(page, "district"):
-        logger.warning("District options failed to load for category %s.", category)
+    try:
+        await robust_action(page, "goto", base_url)
+        await _wait_for_dropdowns(page)
+        if not await wait_for_dropdown_options(page, "category"):
+            logger.warning("Category options failed to load for %s.", category)
+            return records
+        if not await select_dropdown_by_text(page, "category", category):
+            logger.warning("Category %s not found in dropdown.", category)
+            return records
+        if not await wait_for_dropdown_options(page, "district"):
+            logger.warning("District options failed to load for category %s.", category)
+            return records
+        districts = await get_district_options(page)
+    except Exception as exc:
+        logger.error("Error initializing category %s options: %s", category, exc)
         return records
 
-    for district in await get_district_options(page):
-        district_records = await _collect_district_results(
-            context,
-            page,
-            semaphore,
-            base_url,
-            category,
-            district,
-            seen_hrefs,
-            scraped_today_keys,
-            force,
-            on_batch=on_batch,
-        )
-        records.extend(district_records)
+    district_idx = 0
+    for district in districts:
+        district_idx += 1
+        if district_idx % 6 == 0:
+            try:
+                page = await session.recycle()
+            except Exception:
+                pass
+
+        try:
+            district_records = await _collect_district_results(
+                session.context,
+                page,
+                semaphore,
+                base_url,
+                category,
+                district,
+                seen_hrefs,
+                scraped_today_keys,
+                force,
+                on_batch=on_batch,
+            )
+            records.extend(district_records)
+        except Exception as exc:
+            logger.error("District %s in category %s failed: %s", district, category, exc)
+            try:
+                page = await session.recycle()
+            except Exception:
+                pass
+
     return records
 
 
@@ -317,7 +405,12 @@ async def _scrape_link_history(context, semaphore: asyncio.Semaphore, link_meta:
         return []
     async with semaphore:
         await _wait_for_memory()  # pause if system RAM > 90%
-        detail_page = await context.new_page()
+        try:
+            detail_page = await context.new_page()
+        except Exception as e:
+            logger.warning("Could not open new detail page tab: %s", e)
+            return []
+
         try:
             records = await scrape_detail_page(
                 detail_page,
@@ -330,8 +423,14 @@ async def _scrape_link_history(context, semaphore: asyncio.Semaphore, link_meta:
             )
             await asyncio.sleep(get_random_delay())
             return records
+        except Exception as exc:
+            logger.warning("Error scraping detail page %s: %s", link_meta.get("href"), exc)
+            return []
         finally:
-            await detail_page.close()
+            try:
+                await detail_page.close()
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":
