@@ -30,31 +30,39 @@ print_banner() {
 }
 
 setup_environment() {
-    echo -e "${CYAN}[1/4] Checking Python environment in WSL...${NC}"
     if [ ! -d "$VENV_DIR" ]; then
         echo -e "${YELLOW}Creating dedicated WSL virtual environment at $VENV_DIR...${NC}"
         python3 -m venv "$VENV_DIR"
+        source "$VENV_DIR/bin/activate"
+        echo -e "${CYAN}Installing Python dependencies (one-time setup)...${NC}"
+        pip install --upgrade pip --quiet
+        pip install -r requirements.txt --quiet
+        pip install -r backend/requirements.txt --quiet
+        pip install -r scraper/requirements.txt --quiet
+        playwright install chromium
+        echo -e "${GREEN}✓ Environment setup complete.${NC}"
+    else
+        source "$VENV_DIR/bin/activate"
     fi
+}
 
-    # Activate virtual environment
+force_setup() {
+    print_banner
+    echo -e "${YELLOW}Re-installing / updating all Python dependencies and Playwright in WSL...${NC}"
+    if [ ! -d "$VENV_DIR" ]; then
+        python3 -m venv "$VENV_DIR"
+    fi
     source "$VENV_DIR/bin/activate"
-
-    echo -e "${CYAN}[2/4] Installing / Verifying Python dependencies...${NC}"
     pip install --upgrade pip --quiet
     pip install -r requirements.txt --quiet
     pip install -r backend/requirements.txt --quiet
     pip install -r scraper/requirements.txt --quiet
-
-    echo -e "${CYAN}[3/4] Verifying Playwright browser & Linux system libraries...${NC}"
-    if ! playwright install chromium; then
-        echo -e "${RED}Playwright browser install failed.${NC}"
-    fi
-
-    echo -e "${GREEN}✓ Environment setup complete.${NC}"
+    playwright install chromium
+    echo -e "${GREEN}✓ Setup complete.${NC}"
 }
 
 check_mongodb() {
-    echo -e "${CYAN}[4/4] Auditing MongoDB connectivity from WSL...${NC}"
+    echo -e "${CYAN}Auditing MongoDB connectivity from WSL...${NC}"
     source "$VENV_DIR/bin/activate"
     
     # Check if local or remote MongoDB is reachable
@@ -84,6 +92,29 @@ start_services() {
     setup_environment
     check_mongodb
 
+    BACKEND_PID=$(pgrep -f "uvicorn src.main:app" | head -n 1)
+    SCRAPER_PID=$(pgrep -f "scraper/src/main.py" | head -n 1)
+
+    if [ -n "$BACKEND_PID" ] && [ -n "$SCRAPER_PID" ]; then
+        echo ""
+        echo -e "${GREEN}✓ HarvestHub services are ALREADY RUNNING in WSL!${NC}"
+        echo -e "  • Backend PID: ${CYAN}$BACKEND_PID${NC} (http://localhost:8000)"
+        echo -e "  • Scraper PID: ${CYAN}$SCRAPER_PID${NC}"
+        echo -e "  • To restart fresh: ${YELLOW}./wsl_server.sh stop && ./wsl_server.sh start${NC}"
+        if [ -t 0 ]; then
+            echo ""
+            echo -e "${CYAN}📡 Streaming live data collection logs below (Press Ctrl+C anytime to detach):${NC}"
+            echo -e "${GREEN}======================================================================${NC}"
+            tail -n 25 -f "$LOG_DIR/wsl_scraper.log" 2>/dev/null || true
+            echo ""
+            echo -e "${GREEN}✓ Detached from log viewer. Services remain running in background.${NC}"
+            echo -e "  • Check status:  ${CYAN}./wsl_server.sh status${NC}"
+            echo -e "  • Re-view logs:  ${CYAN}./wsl_server.sh logs${NC}"
+            echo -e "  • Stop services: ${CYAN}./wsl_server.sh stop${NC}"
+        fi
+        return
+    fi
+
     echo ""
     echo -e "${GREEN}======================================================================${NC}"
     echo -e "${GREEN}🚀 STARTING HARVESTHUB SERVICES IN WSL...${NC}"
@@ -91,23 +122,31 @@ start_services() {
 
     source "$VENV_DIR/bin/activate"
 
-    # 1. Start Backend
-    echo -e "${CYAN}Starting FastAPI Backend on port 8000...${NC}"
-    export DISABLE_STARTUP_SCRAPE="true"
-    nohup uvicorn src.main:app --app-dir backend --host 0.0.0.0 --port 8000 > "$LOG_DIR/wsl_backend.log" 2>&1 &
-    echo $! > "$PID_BACKEND"
-    sleep 2
-    if curl -s http://127.0.0.1:8000/health >/dev/null 2>&1; then
-        echo -e "${GREEN}✓ Backend running & healthy on http://localhost:8000 (PID: $(cat "$PID_BACKEND")).${NC}"
+    # 1. Start Backend if not already running
+    if [ -z "$BACKEND_PID" ]; then
+        echo -e "${CYAN}Starting FastAPI Backend on port 8000...${NC}"
+        export DISABLE_STARTUP_SCRAPE="true"
+        nohup uvicorn src.main:app --app-dir backend --host 0.0.0.0 --port 8000 >> "$LOG_DIR/wsl_backend.log" 2>&1 &
+        echo $! > "$PID_BACKEND"
+        sleep 2
+        if curl -s http://127.0.0.1:8000/health >/dev/null 2>&1; then
+            echo -e "${GREEN}✓ Backend running & healthy on http://localhost:8000 (PID: $(cat "$PID_BACKEND")).${NC}"
+        else
+            echo -e "${GREEN}✓ Backend started (PID: $(cat "$PID_BACKEND")). Log: $LOG_DIR/wsl_backend.log${NC}"
+        fi
     else
-        echo -e "${GREEN}✓ Backend started (PID: $(cat "$PID_BACKEND")). Log: $LOG_DIR/wsl_backend.log${NC}"
+        echo -e "${GREEN}✓ Backend already running (PID: $BACKEND_PID).${NC}"
     fi
 
-    # 2. Start Scraper Scheduler (Background service)
-    echo -e "${CYAN}Starting Scraper Background Scheduler...${NC}"
-    nohup python3 -u scraper/src/main.py > "$LOG_DIR/wsl_scraper.log" 2>&1 &
-    echo $! > "$PID_SCRAPER"
-    echo -e "${GREEN}✓ Scraper service running (PID: $(cat "$PID_SCRAPER")). Log: $LOG_DIR/wsl_scraper.log${NC}"
+    # 2. Start Scraper Continuous Engine if not already running
+    if [ -z "$SCRAPER_PID" ]; then
+        echo -e "${CYAN}Starting Scraper Continuous Engine...${NC}"
+        nohup python3 -u scraper/src/main.py >> "$LOG_DIR/wsl_scraper.log" 2>&1 &
+        echo $! > "$PID_SCRAPER"
+        echo -e "${GREEN}✓ Scraper service running (PID: $(cat "$PID_SCRAPER")). Log: $LOG_DIR/wsl_scraper.log${NC}"
+    else
+        echo -e "${GREEN}✓ Scraper already running (PID: $SCRAPER_PID).${NC}"
+    fi
 
     # Detect IP
     LOCAL_IP=$(ip route get 1.1.1.1 2>/dev/null | awk '{print $7}' || hostname -I | awk '{print $1}')
@@ -127,10 +166,23 @@ start_services() {
     echo -e "To view scraper logs:  tail -f $LOG_DIR/wsl_scraper.log"
     echo -e "To stop services:      ./wsl_server.sh stop"
     echo -e "${GREEN}======================================================================${NC}"
-    echo ""
-    echo -e "${CYAN}📡 Streaming live data collection logs below (Press Ctrl+C anytime to detach):${NC}"
-    echo -e "${GREEN}======================================================================${NC}"
-    tail -n 25 -f "$LOG_DIR/wsl_scraper.log" 2>/dev/null || true
+    if [ -t 0 ]; then
+        echo ""
+        echo -e "${CYAN}📡 Streaming live data collection logs below (Press Ctrl+C anytime to detach):${NC}"
+        echo -e "${GREEN}======================================================================${NC}"
+        tail -n 25 -f "$LOG_DIR/wsl_scraper.log" 2>/dev/null || true
+        echo ""
+        echo -e "${GREEN}✓ Detached from log viewer. Services remain running in background.${NC}"
+        echo -e "  • Check status:  ${CYAN}./wsl_server.sh status${NC}"
+        echo -e "  • Re-view logs:  ${CYAN}./wsl_server.sh logs${NC}"
+        echo -e "  • Stop services: ${CYAN}./wsl_server.sh stop${NC}"
+    else
+        echo ""
+        echo -e "${GREEN}✓ HarvestHub services started in background.${NC}"
+        echo -e "  • Check status:  ./wsl_server.sh status"
+        echo -e "  • Re-view logs:  ./wsl_server.sh logs"
+        echo -e "  • Stop services: ./wsl_server.sh stop"
+    fi
 }
 
 stop_services() {
@@ -224,7 +276,7 @@ case "$1" in
         stream_logs
         ;;
     setup)
-        setup_environment
+        force_setup
         ;;
     *)
         start_services
