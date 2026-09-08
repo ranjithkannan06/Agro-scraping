@@ -5,6 +5,7 @@ from datetime import date as date_obj, datetime
 import logging
 import os
 import re
+import secrets
 import sys
 
 logger = logging.getLogger(__name__)
@@ -27,7 +28,7 @@ def _verify_internal_token(x_internal_token: Optional[str]) -> None:
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access denied. Internal authentication is not configured.",
         )
-    if not x_internal_token or x_internal_token != _INTERNAL_SECRET:
+    if not x_internal_token or not secrets.compare_digest(x_internal_token, _INTERNAL_SECRET):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Invalid or missing internal authentication token.",
@@ -176,11 +177,9 @@ async def get_prices(
             )
             results = await cursor.to_list(length=page_size)
 
-        if not results:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="No price records found matching the requested filters.",
-            )
+        # If no results found, return empty data array with 200 OK (standard REST pattern)
+        if results is None:
+            results = []
 
 
         return {
