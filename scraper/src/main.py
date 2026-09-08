@@ -3,6 +3,7 @@ import asyncio
 import logging
 import sys
 import time
+from datetime import datetime
 
 # Load environment variables from project root .env file
 try:
@@ -223,9 +224,13 @@ async def scheduled_job(force: bool = False) -> None:
         logger.error("Scheduled job failed: %s", exc)
 
 
+import signal
+
 SCRAPER_PID_FILE = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".scraper.pid"))
 
+
 def acquire_pid_lock() -> bool:
+    """Safely acquire process lock, verifying whether the existing PID is truly active."""
     try:
         if os.path.exists(SCRAPER_PID_FILE):
             with open(SCRAPER_PID_FILE, "r") as f:
@@ -233,22 +238,31 @@ def acquire_pid_lock() -> bool:
                 if content.isdigit():
                     pid = int(content)
                     if pid != os.getpid():
-                        if sys.platform == "win32":
-                            import subprocess
-                            out = subprocess.check_output(f'tasklist /FI "PID eq {pid}"', shell=True).decode()
-                            if str(pid) in out:
-                                return False
-                        else:
+                        if sys.platform != "win32":
                             try:
                                 os.kill(pid, 0)
-                                return False
+                                cmdline_path = f"/proc/{pid}/cmdline"
+                                if os.path.exists(cmdline_path):
+                                    with open(cmdline_path, "r", errors="ignore") as pf:
+                                        cmd = pf.read()
+                                        if "scraper/src/main.py" in cmd:
+                                            return False
                             except OSError:
+                                pass
+                        else:
+                            try:
+                                import subprocess
+                                out = subprocess.check_output(f'tasklist /FI "PID eq {pid}"', shell=True).decode()
+                                if str(pid) in out:
+                                    return False
+                            except Exception:
                                 pass
         with open(SCRAPER_PID_FILE, "w") as f:
             f.write(str(os.getpid()))
         return True
     except Exception:
         return True
+
 
 def release_pid_lock() -> None:
     try:
@@ -257,44 +271,87 @@ def release_pid_lock() -> None:
     except Exception:
         pass
 
-async def main_scheduler(force: bool = False) -> None:
-    if not acquire_pid_lock():
-        logger.warning("[SAFETY] Another scraper process is already active. Exiting duplicate worker.")
-        return
+
+def _setup_signal_handlers():
+    def _exit_handler(sig, frame):
+        release_pid_lock()
+        sys.exit(0)
 
     try:
-        logger.info("HarvestHub Scraper — starting scheduler service (2×/day mode)")
-        lock = asyncio.Lock()
+        signal.signal(signal.SIGINT, _exit_handler)
+        signal.signal(signal.SIGTERM, _exit_handler)
+    except Exception:
+        pass
 
 
-        async def _safe_job(force: bool = False) -> None:
-            if lock.locked():
-                logger.warning("Previous scraping run is still in progress. Skipping this trigger.")
-                return
-            async with lock:
-                await scheduled_job(force=force)
+async def run_continuous_loop(force: bool = False, interval_minutes: int = 15) -> None:
+    """Continuous autonomous scraping loop with live heartbeat status in terminal."""
+    if not acquire_pid_lock():
+        logger.warning("[SAFETY] Another scraper process is already active. Exiting duplicate worker.")
+        sys.stdout.write("[SAFETY] Another scraper process is already active. Exiting duplicate worker.\n")
+        sys.stdout.flush()
+        return
 
-        scheduler = AsyncIOScheduler()
-        # Scheduled window runs (IST 10:00-12:00) + continuous 4-hour automated syncs
-        scheduler.add_job(_safe_job, "cron", hour="4-6", minute="0,30", id="ist_window_run")
-        scheduler.add_job(_safe_job, "interval", hours=4, id="recurring_4h_sync")
+    _setup_signal_handlers()
+    settings = PipelineSettings.from_env()
 
-        scheduler.start()
-        logger.info("Scheduler active: Auto-scraping every 4 hours + IST morning window. Outputting to MongoDB and Google Sheets.")
+    try:
+        cycle = 0
+        while True:
+            cycle += 1
+            now_str = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+            sys.stdout.write(f"\n{'='*70}\n")
+            sys.stdout.write(f"🌾 HARVESTHUB CONTINUOUS SCRAPER — CYCLE #{cycle} STARTING ({now_str})\n")
+            sys.stdout.write(f"{'='*70}\n\n")
+            sys.stdout.flush()
 
-        # Run immediately on startup to seed the database (pass through force flag)
-        await _safe_job(force=force)
+            try:
+                summary = await run_pipeline(force=(force and cycle == 1))
+                sys.stdout.write(f"\n[CYCLE #{cycle} COMPLETE] ✓ Finished at {datetime.now().strftime('%H:%M:%S')}.\n")
+                sys.stdout.write(f"  Summary: {summary}\n\n")
+                sys.stdout.flush()
+            except Exception as exc:
+                logger.error("Cycle #%d encountered error: %s", cycle, exc)
+                sys.stdout.write(f"\n[CYCLE #{cycle} NOTICE] Completed with notice: {exc}\n\n")
+                sys.stdout.flush()
 
-        # Keep the event loop alive.  Use a long-sleeping task rather than a
-        # bare `while True` so KeyboardInterrupt / SystemExit can propagate cleanly.
-        try:
+            # Standby countdown with live heartbeat every 30 seconds
+            total_wait = max(60, int(interval_minutes * 60))
+            standby_start = time.time()
+
             while True:
-                await asyncio.sleep(3600)
-        except (asyncio.CancelledError, KeyboardInterrupt):
-            scheduler.shutdown(wait=False)
-            logger.info("Scheduler shut down cleanly.")
+                elapsed = time.time() - standby_start
+                remaining = total_wait - elapsed
+                if remaining <= 0:
+                    break
+
+                # Query database count for heartbeat
+                db_count_str = "..."
+                try:
+                    from pymongo import MongoClient
+                    _c = MongoClient(settings.mongodb_url, serverSelectionTimeoutMS=800)
+                    _cnt = _c[settings.database_name]["market_prices"].count_documents({})
+                    db_count_str = f"{_cnt:,} records"
+                    _c.close()
+                except Exception:
+                    pass
+
+                rem_mins = int(remaining // 60)
+                rem_secs = int(remaining % 60)
+                sys.stdout.write(
+                    f"  [SCRAPER STANDBY] ⏳ Next cycle in {rem_mins}m {rem_secs:02d}s | MongoDB: {db_count_str} | Live API: http://localhost:8000\n"
+                )
+                sys.stdout.flush()
+                sleep_chunk = min(30, max(1, remaining))
+                await asyncio.sleep(sleep_chunk)
+
     finally:
         release_pid_lock()
+
+
+async def main_scheduler(force: bool = False, interval_minutes: int = 15) -> None:
+    """Backward-compatible entry point that delegates to continuous loop."""
+    await run_continuous_loop(force=force, interval_minutes=interval_minutes)
 
 
 # ---------------------------------------------------------------------------
@@ -303,12 +360,20 @@ async def main_scheduler(force: bool = False) -> None:
 if __name__ == "__main__":
     import argparse
 
+    default_interval = int(os.getenv("SCRAPE_INTERVAL_MINUTES", "15"))
+
     parser = argparse.ArgumentParser(description="HarvestHub Scraper")
     parser.add_argument("--force", action="store_true", help="Force scrape all records, bypassing dedup")
     parser.add_argument(
         "--once",
         action="store_true",
         help="Run the pipeline exactly once and exit (used by GitHub Actions)",
+    )
+    parser.add_argument(
+        "--interval",
+        type=int,
+        default=default_interval,
+        help="Interval in minutes between continuous scraping cycles (default: 15)",
     )
     args = parser.parse_args()
 
@@ -320,8 +385,8 @@ if __name__ == "__main__":
             # GitHub Actions / one-shot mode: run once and exit with code 0 or 1
             asyncio.run(run_pipeline(force=args.force))
         else:
-            # Docker / long-lived scheduler mode
-            asyncio.run(main_scheduler(force=args.force))
+            # Continuous autonomous scraping loop
+            asyncio.run(run_continuous_loop(force=args.force, interval_minutes=args.interval))
     except (KeyboardInterrupt, SystemExit):
         logger.info("Scraper service stopped cleanly.")
     finally:
