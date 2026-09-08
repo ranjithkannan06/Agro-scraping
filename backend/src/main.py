@@ -130,9 +130,24 @@ app = FastAPI(
     openapi_url="/openapi.json" if _enable_docs else None,
 )
 
+import secrets
+from fastapi.middleware.gzip import GZipMiddleware
+
+app.add_middleware(GZipMiddleware, minimum_size=1000)
+
 @app.middleware("http")
 async def rate_limit_middleware(request, call_next):
-    if request.url.path.startswith("/api/") and not request.url.path.startswith("/api/health"):
+    # Exempt internal scraper endpoints, health check endpoints, and requests with valid internal token
+    if (
+        request.url.path.startswith("/api/")
+        and not request.url.path.startswith("/api/health")
+        and not request.url.path.startswith("/api/internal")
+    ):
+        internal_token = request.headers.get("X-Internal-Token")
+        internal_secret = os.getenv("INTERNAL_API_SECRET", "harvesthub_internal_secret_key_2026")
+        if internal_token and secrets.compare_digest(internal_token, internal_secret):
+            return await call_next(request)
+
         client_ip = request.client.host if request.client else "127.0.0.1"
         allowed = await check_rate_limit(client_ip)
         if not allowed:
