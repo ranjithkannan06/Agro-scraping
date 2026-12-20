@@ -1,92 +1,106 @@
 """
-Database Index Initialization for HarvestHub New Dashboard.
-Safely and non-destructively ensures required indexes across all 7 dashboard collections.
-NEVER drops databases, collections, or existing data.
+Database Index Initialization for HarvestHub New Dashboard (Phase 1).
+
+All indexes are idempotent and non-destructive:
+- Never drops databases, collections, documents, or existing indexes.
+- Re-running create_indexes() safely verifies existing index definitions.
+
+Index -> Query Mapping:
+- users.email (unique)
+    Enforces unique lowercased emails and serves UserRepository.find_by_email / login lookup.
+- profiles.owner_id (unique)
+    Enforces 1:1 user-to-profile isolation and serves ProfileRepository.get_my_profile.
+- sales (owner_id, sale_date desc)
+    Serves a customer's chronological sales history list sorted newest-first without collection scan.
+- sales (owner_id, commodity_name, sale_date)
+    Serves a customer's per-commodity sales filtering and date-range aggregation.
+- refresh_tokens.token_hash (unique)
+    Prevents duplicate stored token hashes and serves O(log n) token lookup/rotation.
+- refresh_tokens.expires_at (TTL, expireAfterSeconds=0)
+    Automatically purges expired refresh tokens via MongoDB's background TTL monitor.
+- audit_logs (actor_id, created_at desc)
+    Serves investigations/queries for all actions performed by a given actor, newest-first.
+- audit_logs (action, created_at desc)
+    Serves compliance filtering by action code (e.g., LOGIN_FAILED, SALE_DELETED), newest-first.
+- market_prices (commodity_name, district, market_name, date_scraped desc)
+    Serves PublicPriceRepository.get_latest_price and list_history directly from the index.
 """
 import logging
-from typing import Dict, List, Any
+from typing import Any, Dict, List
+
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pymongo import ASCENDING, DESCENDING, IndexModel
 
 logger = logging.getLogger("harvesthub.database.indexes")
 
-# Index definitions for all 7 dashboard collections
 INDEX_DEFINITIONS: Dict[str, List[IndexModel]] = {
-    "farmers": [
+    "users": [
         IndexModel(
-            [("firebaseUid", ASCENDING)],
+            [("email", ASCENDING)],
             unique=True,
-            sparse=True,
-            name="idx_farmers_firebase_uid_unique_sparse",
+            name="idx_users_email_unique",
         ),
-        IndexModel([("district", ASCENDING)], name="idx_farmers_district"),
-        IndexModel([("phone", ASCENDING)], name="idx_farmers_phone"),
-        IndexModel([("email", ASCENDING)], sparse=True, name="idx_farmers_email_sparse"),
-        IndexModel([("status", ASCENDING)], name="idx_farmers_status"),
-        IndexModel([("createdAt", DESCENDING)], name="idx_farmers_created_at"),
     ],
-    "products": [
-        IndexModel([("name", ASCENDING)], unique=True, name="idx_products_name_unique"),
-        IndexModel([("category", ASCENDING)], name="idx_products_category"),
-        IndexModel([("status", ASCENDING)], name="idx_products_status"),
-    ],
-    "market_prices": [
-        # Compound index for fast queries: district + productId + priceDate
+    "profiles": [
         IndexModel(
-            [("district", ASCENDING), ("productId", ASCENDING), ("priceDate", DESCENDING)],
-            name="idx_market_prices_district_product_date",
+            [("owner_id", ASCENDING)],
+            unique=True,
+            name="idx_profiles_owner_id_unique",
         ),
-        IndexModel([("priceDate", DESCENDING)], name="idx_market_prices_date"),
-        IndexModel([("district", ASCENDING)], name="idx_market_prices_district"),
-        IndexModel([("productId", ASCENDING)], name="idx_market_prices_product_id"),
     ],
     "sales": [
-        # Compound indexes for farmer sales history and district sales reporting
         IndexModel(
-            [("farmerId", ASCENDING), ("saleDate", DESCENDING)],
-            name="idx_sales_farmer_date",
+            [("owner_id", ASCENDING), ("sale_date", DESCENDING)],
+            name="idx_sales_owner_date_desc",
         ),
         IndexModel(
-            [("district", ASCENDING), ("saleDate", DESCENDING)],
-            name="idx_sales_district_date",
+            [("owner_id", ASCENDING), ("commodity_name", ASCENDING), ("sale_date", ASCENDING)],
+            name="idx_sales_owner_commodity_date",
         ),
-        IndexModel([("saleDate", DESCENDING)], name="idx_sales_date"),
-        IndexModel([("productId", ASCENDING)], name="idx_sales_product_id"),
-        IndexModel([("status", ASCENDING)], name="idx_sales_status"),
     ],
-    "expenses": [
+    "refresh_tokens": [
         IndexModel(
-            [("farmerId", ASCENDING), ("expenseDate", DESCENDING)],
-            name="idx_expenses_farmer_date",
+            [("token_hash", ASCENDING)],
+            unique=True,
+            name="idx_refresh_tokens_token_hash_unique",
         ),
-        IndexModel([("category", ASCENDING)], name="idx_expenses_category"),
-        IndexModel([("expenseDate", DESCENDING)], name="idx_expenses_date"),
-    ],
-    "commission_rules": [
-        IndexModel([("name", ASCENDING)], name="idx_commission_rules_name"),
-        IndexModel([("status", ASCENDING)], name="idx_commission_rules_status"),
-        IndexModel([("effectiveFrom", ASCENDING)], name="idx_commission_rules_effective_from"),
-        IndexModel([("effectiveTo", ASCENDING)], name="idx_commission_rules_effective_to"),
+        IndexModel(
+            [("expires_at", ASCENDING)],
+            expireAfterSeconds=0,
+            name="idx_refresh_tokens_expires_at_ttl",
+        ),
     ],
     "audit_logs": [
         IndexModel(
-            [("targetType", ASCENDING), ("targetId", ASCENDING)],
-            name="idx_audit_logs_target",
+            [("actor_id", ASCENDING), ("created_at", DESCENDING)],
+            name="idx_audit_logs_actor_created_at",
         ),
-        IndexModel([("actorId", ASCENDING)], name="idx_audit_logs_actor"),
-        IndexModel([("createdAt", DESCENDING)], name="idx_audit_logs_created_at"),
+        IndexModel(
+            [("action", ASCENDING), ("created_at", DESCENDING)],
+            name="idx_audit_logs_action_created_at",
+        ),
+    ],
+    "market_prices": [
+        IndexModel(
+            [
+                ("commodity_name", ASCENDING),
+                ("district", ASCENDING),
+                ("market_name", ASCENDING),
+                ("date_scraped", DESCENDING),
+            ],
+            name="idx_market_prices_lookup",
+        ),
     ],
 }
 
 
 async def create_indexes(db: AsyncIOMotorDatabase) -> Dict[str, Any]:
     """
-    Ensure all indexes are created across collections.
-    This operation is non-destructive (uses create_indexes which is idempotent).
-    Returns a summary of created or verified index names per collection.
+    Idempotently ensure all Phase 1 indexes across managed collections.
+    Never drops collections or existing data.
     """
     results: Dict[str, Any] = {}
-    logger.info("Verifying and ensuring database indexes for all collections...")
+    logger.info("Verifying and ensuring Phase 1 database indexes...")
 
     for collection_name, indexes in INDEX_DEFINITIONS.items():
         try:
@@ -98,7 +112,7 @@ async def create_indexes(db: AsyncIOMotorDatabase) -> Dict[str, Any]:
                 "count": len(created_names),
             }
             logger.debug(
-                "Ensured %d indexes on collection '%s': %s",
+                "Ensured %d indexes on '%s': %s",
                 len(created_names),
                 collection_name,
                 created_names,
@@ -115,5 +129,8 @@ async def create_indexes(db: AsyncIOMotorDatabase) -> Dict[str, Any]:
                 "count": 0,
             }
 
-    logger.info("Database index verification completed for %d collections.", len(INDEX_DEFINITIONS))
+    logger.info(
+        "Database index verification completed for %d collections.",
+        len(INDEX_DEFINITIONS),
+    )
     return results

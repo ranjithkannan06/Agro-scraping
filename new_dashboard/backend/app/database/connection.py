@@ -1,12 +1,13 @@
 """
 MongoDB Connection Layer for HarvestHub New Dashboard.
 Provides asynchronous connection management, pooling, lifecycle events, and safe health checks.
-Strictly connects to isolated development database (harvesthub_dashboard_dev).
+Uses strictly validated settings.DB_NAME (no fallback database name).
 """
 import logging
-import time
 import re
-from typing import Optional, Dict, Any
+import time
+from typing import Any, Dict, Optional
+
 from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorDatabase
 from pymongo.errors import PyMongoError, ServerSelectionTimeoutError
 
@@ -14,7 +15,6 @@ from app.config.settings import settings
 
 logger = logging.getLogger("harvesthub.database")
 
-# Global client and database references
 _mongo_client: Optional[AsyncIOMotorClient] = None
 _mongo_db: Optional[AsyncIOMotorDatabase] = None
 
@@ -27,7 +27,12 @@ def sanitize_uri(uri: str) -> str:
 def sanitize_error(error_msg: str) -> str:
     """Strip potential credentials or sensitive tokens from error messages."""
     cleaned = re.sub(r"://([^:]+):([^@]+)@", r"://\1:****@", error_msg)
-    cleaned = re.sub(r"password=['\"][^'\"]+['\"]", "password='****'", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(
+        r"password=['\"][^'\"]+['\"]",
+        "password='****'",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
     return cleaned
 
 
@@ -41,7 +46,7 @@ async def init_db() -> Optional[AsyncIOMotorDatabase]:
     safe_uri = sanitize_uri(settings.MONGODB_URI)
     logger.info(
         "Initializing MongoDB connection to database '%s' at %s (min_pool=%d, max_pool=%d)",
-        settings.MONGODB_DATABASE,
+        settings.DB_NAME,
         safe_uri,
         settings.MONGODB_MIN_POOL_SIZE,
         settings.MONGODB_MAX_POOL_SIZE,
@@ -57,23 +62,21 @@ async def init_db() -> Optional[AsyncIOMotorDatabase]:
             socketTimeoutMS=settings.MONGODB_TIMEOUT_MS,
         )
 
-        _mongo_db = _mongo_client[settings.MONGODB_DATABASE]
+        _mongo_db = _mongo_client[settings.DB_NAME]
 
-        # Verify connectivity via ping
         start_time = time.perf_counter()
         await _mongo_db.command("ping")
         latency_ms = (time.perf_counter() - start_time) * 1000
 
         logger.info(
             "MongoDB connected successfully to '%s' (ping: %.2fms)",
-            settings.MONGODB_DATABASE,
+            settings.DB_NAME,
             latency_ms,
         )
 
-        # Non-destructively initialize indexes
         from app.database.indexes import create_indexes
-        await create_indexes(_mongo_db)
 
+        await create_indexes(_mongo_db)
         return _mongo_db
 
     except ServerSelectionTimeoutError as exc:
@@ -88,7 +91,7 @@ async def init_db() -> Optional[AsyncIOMotorDatabase]:
         sanitized = sanitize_error(str(exc))
         logger.warning(
             "Failed to initialize MongoDB connection to '%s': %s. Application running in degraded mode.",
-            settings.MONGODB_DATABASE,
+            settings.DB_NAME,
             sanitized,
         )
         return None
@@ -96,7 +99,7 @@ async def init_db() -> Optional[AsyncIOMotorDatabase]:
         sanitized = sanitize_error(str(exc))
         logger.error(
             "Unexpected error connecting to MongoDB database '%s': %s",
-            settings.MONGODB_DATABASE,
+            settings.DB_NAME,
             sanitized,
         )
         return None
@@ -106,7 +109,7 @@ async def close_db() -> None:
     """Safely close the MongoDB client connection pool."""
     global _mongo_client, _mongo_db
     if _mongo_client:
-        logger.info("Closing MongoDB connection pool for '%s'...", settings.MONGODB_DATABASE)
+        logger.info("Closing MongoDB connection pool for '%s'...", settings.DB_NAME)
         _mongo_client.close()
         _mongo_client = None
         _mongo_db = None
@@ -119,24 +122,19 @@ def get_client() -> Optional[AsyncIOMotorClient]:
 
 
 def get_database() -> Optional[AsyncIOMotorDatabase]:
-    """Return the active isolated MongoDB database instance."""
+    """Return the active MongoDB database instance."""
     global _mongo_client, _mongo_db
     if _mongo_db is not None:
         return _mongo_db
     if _mongo_client is not None:
-        _mongo_db = _mongo_client[settings.MONGODB_DATABASE]
+        _mongo_db = _mongo_client[settings.DB_NAME]
         return _mongo_db
     return None
 
 
 async def check_db_health() -> Dict[str, Any]:
-    """
-    Check MongoDB connectivity and latency safely without exposing credentials.
-    Returns safe diagnostic status dict.
-    """
-    global _mongo_client, _mongo_db
-
-    target_db = settings.MONGODB_DATABASE
+    """Check MongoDB connectivity and latency safely without exposing credentials."""
+    target_db = settings.DB_NAME
 
     if _mongo_client is None:
         return {
@@ -149,7 +147,6 @@ async def check_db_health() -> Dict[str, Any]:
     try:
         start_time = time.perf_counter()
         db = _mongo_db if _mongo_db is not None else _mongo_client[target_db]
-        # Run lightweight ping command
         await db.command("ping")
         latency_ms = round((time.perf_counter() - start_time) * 1000, 2)
 
