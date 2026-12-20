@@ -1,272 +1,331 @@
 """
-Unit Tests for Pydantic Data Models and Financial Calculations.
-Validates:
-1. Precision of financial math (Python Decimal + 2-decimal rounding).
-2. Auto-computation and mathematical integrity in Sale schema.
-3. Strict validation and error handling across all 7 schemas.
-4. Redaction of sensitive fields in AuditLog metadata.
-5. BSON document transformation utilities.
+Unit Tests for Phase 1 Strict Pydantic v2 Schemas and BSON Decimal128 Helpers.
 """
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+
 import pytest
-from bson import ObjectId, Decimal128
+from bson import Decimal128, ObjectId
 from pydantic import ValidationError
 
 from app.schemas import (
-    PyObjectId,
-    Money,
-    validate_money,
-    to_bson_decimal,
-    from_bson_decimal,
-    to_mongo_doc,
-    from_mongo_doc,
-    FarmerCreate,
-    FarmerStatus,
-    ProductCreate,
-    ProductCategory,
-    ProductStatus,
-    MarketPriceCreate,
-    SaleCreate,
-    SaleStatus,
-    ExpenseCreate,
-    ExpenseCategory,
-    CommissionRuleCreate,
-    CommissionType,
-    RuleStatus,
+    MAX_SALE_QUANTITY,
+    MAX_USER_AGENT_LENGTH,
+    AdminUserView,
     AuditLogCreate,
+    MarketPriceInDB,
+    PreferredLanguage,
+    PriceSource,
+    ProfileCreate,
+    ProfileInDB,
+    ProfilePrivateResponse,
+    ProfilePublicResponse,
+    ProfileUpdate,
+    RefreshTokenCreate,
+    RefreshTokenPublicResponse,
+    SaleCreate,
+    SalePrivateResponse,
+    SalePublicResponse,
+    SaleUnit,
+    SaleUpdate,
+    UserCreate,
+    UserInDB,
+    UserPrivateResponse,
+    UserPublicResponse,
+    UserRole,
+    from_mongo_doc,
+    normalize_market_price_unit,
+    to_mongo_doc,
+    validate_money,
 )
 
 
 def test_money_rounding_half_up():
-    """Verify Decimal ROUND_HALF_UP to 2 decimal places."""
     assert validate_money(Decimal("10.555")) == Decimal("10.56")
     assert validate_money(Decimal("10.554")) == Decimal("10.55")
     assert validate_money("123.4") == Decimal("123.40")
-    assert validate_money(100) == Decimal("100.00")
     assert validate_money(Decimal128("45.678")) == Decimal("45.68")
 
 
-def test_farmer_schema_validation():
-    """Verify FarmerCreate validation rules."""
-    # Valid farmer
-    farmer = FarmerCreate(
-        name="Ramesh Kumar",
-        district="Vellore",
-        phone="9876543210",
-        email="ramesh@example.com",
-    )
-    assert farmer.name == "Ramesh Kumar"
-    assert farmer.status == FarmerStatus.ACTIVE
+def test_user_schemas_and_no_password_hash_leak():
+    user = UserCreate(email="  Ramesh@Example.COM ", password_hash="argon2id$stub")
+    assert user.email == "ramesh@example.com"
+    assert user.role == UserRole.CUSTOMER
 
-    # Reject short name
+    # extra fields rejected
     with pytest.raises(ValidationError):
-        FarmerCreate(name="R", district="Vellore", phone="9876543210")
+        UserCreate(email="a@example.com", password_hash="h", extra_field="nope")
 
-    # Reject invalid phone
-    with pytest.raises(ValidationError):
-        FarmerCreate(name="Ramesh Kumar", district="Vellore", phone="123")
+    # Response models never declare password_hash
+    for model_cls in (UserPublicResponse, UserPrivateResponse, AdminUserView):
+        assert "password_hash" not in model_cls.model_fields
 
-    # Reject invalid email
-    with pytest.raises(ValidationError):
-        FarmerCreate(name="Ramesh Kumar", district="Vellore", phone="9876543210", email="notanemail")
+    # AdminUserView only exposes masked email and masked phone
+    assert "email" not in AdminUserView.model_fields
+    assert "phone" not in AdminUserView.model_fields
+    assert "phone_enc" not in AdminUserView.model_fields
+    assert "email_masked" in AdminUserView.model_fields
+    assert "phone_masked" in AdminUserView.model_fields
 
-
-def test_product_schema_validation():
-    """Verify ProductCreate validation and category enums."""
-    product = ProductCreate(
-        name="Organic Tomato",
-        category=ProductCategory.VEGETABLES,
-        unit="kg",
-    )
-    assert product.name == "Organic Tomato"
-    assert product.category == ProductCategory.VEGETABLES
-    assert product.status == ProductStatus.ACTIVE
-
-    # Reject invalid category
-    with pytest.raises(ValidationError):
-        ProductCreate(name="Organic Tomato", category="InvalidCategory", unit="kg")
-
-
-def test_market_price_positive_validation():
-    """Verify MarketPrice rejects 0 or negative prices."""
+    # UserInDB enforces lowercase email and non-negative failed_login_count
     oid = str(ObjectId())
-    # Valid price
-    mp = MarketPriceCreate(
-        district="Madurai",
-        productId=oid,
-        price=Decimal("45.50"),
-        unit="kg",
+    in_db = UserInDB(_id=oid, email="  UPPER@Test.Org ", password_hash="hash")
+    assert in_db.email == "upper@test.org"
+    assert in_db.failed_login_count == 0
+    assert in_db.deleted_at is None
+    with pytest.raises(ValidationError):
+        UserInDB(_id=oid, email="a@test.org", password_hash="hash", failed_login_count=-1)
+
+
+def test_profile_schemas_validation_and_secret_exclusion():
+    prof = ProfileCreate(
+        full_name="Ramesh Kumar",
+        phone="+91 98765 43210",
+        village="Pavoorchatram",
+        district="Tenkasi",
+        land_acres=Decimal("2.5"),
+        preferred_language=PreferredLanguage.TA,
+        consent_version="1.0",
     )
-    assert mp.price == Decimal("45.50")
+    assert prof.phone == "919876543210"
+    assert prof.preferred_language == PreferredLanguage.TA
 
-    # Reject zero price
+    # owner_id and unknown fields forbidden in create/update
     with pytest.raises(ValidationError):
-        MarketPriceCreate(district="Madurai", productId=oid, price=Decimal("0.00"), unit="kg")
-
-    # Reject negative price
+        ProfileCreate(
+            owner_id=str(ObjectId()),
+            full_name="Ramesh Kumar",
+            phone="9876543210",
+            district="Tenkasi",
+            consent_version="1.0",
+        )
     with pytest.raises(ValidationError):
-        MarketPriceCreate(district="Madurai", productId=oid, price=Decimal("-10.00"), unit="kg")
+        ProfileUpdate(owner_id=str(ObjectId()))
+
+    # Land acres must be > 0 and finite
+    with pytest.raises(ValidationError):
+        ProfileCreate(
+            full_name="Ramesh Kumar",
+            phone="9876543210",
+            district="Tenkasi",
+            land_acres=Decimal("0"),
+            consent_version="1.0",
+        )
+
+    # Response models never expose phone_enc or phone_bidx
+    for model_cls in (ProfilePublicResponse, ProfilePrivateResponse):
+        assert "phone_enc" not in model_cls.model_fields
+        assert "phone_bidx" not in model_cls.model_fields
+    assert "phone" not in ProfilePublicResponse.model_fields
+
+    # ProfileInDB rejects unencrypted phone token
+    with pytest.raises(ValidationError):
+        ProfileInDB(
+            owner_id=str(ObjectId()),
+            full_name="Ramesh",
+            phone_enc="9876543210",
+            phone_bidx="a" * 64,
+            district="Tenkasi",
+            consent_version="1.0",
+        )
 
 
-def test_sale_financial_auto_computation():
-    """Verify Sale auto-computes gross, commission, and net amounts with Decimal precision."""
-    farmer_id = str(ObjectId())
-    product_id = str(ObjectId())
-
-    # Quantity: 100.5 kg, Selling Price: 25.00/kg, Commission Rate: 5.00%
-    # gross = 100.5 * 25.00 = 2512.50
-    # commission = 2512.50 * 5% = 125.625 -> rounded to 125.63
-    # net = 2512.50 - 125.63 = 2386.87
+def test_sale_schemas_validation_and_exact_decimal():
+    today = datetime.now(timezone.utc).date()
     sale = SaleCreate(
-        farmerId=farmer_id,
-        productId=product_id,
-        district="Coimbatore",
-        quantity=Decimal("100.5"),
-        marketPriceAtSale=Decimal("24.00"),
-        sellingPrice=Decimal("25.00"),
-        commissionRateAtSale=Decimal("5.00"),
+        commodity_name="Tomato",
+        category="Vegetables",
+        district="Tenkasi",
+        market_name="Pavoorchatram",
+        quantity=Decimal("2.3"),
+        unit=SaleUnit.KG,
+        sale_date=today.isoformat(),
+        price_snapshot=Decimal("30.00"),
+        price_unit="Kg",
+        price_source_date="2026-05-26",
+        price_source=PriceSource.SCRAPED,
+        notes="Morning harvest lot",
     )
-    assert sale.grossAmount == Decimal("2512.50")
-    assert sale.commissionAmount == Decimal("125.63")
-    assert sale.netAmount == Decimal("2386.87")
-    assert sale.netAmount == sale.grossAmount - sale.commissionAmount
+    assert sale.total_amount == Decimal("69.00")
 
-
-def test_sale_rejects_negative_or_inconsistent_values():
-    """Verify Sale rejects invalid negative values or inconsistent math."""
-    farmer_id = str(ObjectId())
-    product_id = str(ObjectId())
-
-    # Reject non-positive quantity
+    # owner_id forbidden
     with pytest.raises(ValidationError):
         SaleCreate(
-            farmerId=farmer_id,
-            productId=product_id,
-            district="Salem",
-            quantity=Decimal("0"),
-            marketPriceAtSale=Decimal("20.00"),
-            sellingPrice=Decimal("20.00"),
-        )
-
-    # Reject negative selling price
-    with pytest.raises(ValidationError):
-        SaleCreate(
-            farmerId=farmer_id,
-            productId=product_id,
-            district="Salem",
+            owner_id=str(ObjectId()),
+            commodity_name="Tomato",
+            category="Vegetables",
+            district="Tenkasi",
+            market_name="Pavoorchatram",
             quantity=Decimal("10"),
-            marketPriceAtSale=Decimal("20.00"),
-            sellingPrice=Decimal("-5.00"),
+            unit=SaleUnit.KG,
+            sale_date=today.isoformat(),
+            price_snapshot=Decimal("30"),
+            price_unit="Kg",
+            price_source=PriceSource.MANUAL,
         )
+    with pytest.raises(ValidationError):
+        SaleUpdate(owner_id=str(ObjectId()))
 
-    # Reject tampered netAmount
+    # Future sale_date rejected
+    tomorrow = (today + timedelta(days=1)).isoformat()
     with pytest.raises(ValidationError):
         SaleCreate(
-            farmerId=farmer_id,
-            productId=product_id,
-            district="Salem",
+            commodity_name="Tomato",
+            category="Vegetables",
+            district="Tenkasi",
+            market_name="Pavoorchatram",
             quantity=Decimal("10"),
-            marketPriceAtSale=Decimal("20.00"),
-            sellingPrice=Decimal("20.00"),
-            commissionRateAtSale=Decimal("0.00"),
-            grossAmount=Decimal("200.00"),
-            netAmount=Decimal("999.00"),  # Tampered
+            unit=SaleUnit.KG,
+            sale_date=tomorrow,
+            price_snapshot=Decimal("30"),
+            price_unit="Kg",
+            price_source=PriceSource.MANUAL,
         )
 
+    # quantity <= 0 or above sane max rejected
+    for bad_qty in (Decimal("0"), Decimal("-1"), MAX_SALE_QUANTITY + Decimal("1"), Decimal("NaN")):
+        with pytest.raises(ValidationError):
+            SaleCreate(
+                commodity_name="Tomato",
+                category="Vegetables",
+                district="Tenkasi",
+                market_name="Pavoorchatram",
+                quantity=bad_qty,
+                unit=SaleUnit.KG,
+                sale_date=today.isoformat(),
+                price_snapshot=Decimal("30"),
+                price_unit="Kg",
+                price_source=PriceSource.MANUAL,
+            )
 
-def test_expense_schema_validation():
-    """Verify ExpenseCreate positive amount validation."""
-    farmer_id = str(ObjectId())
-    exp = ExpenseCreate(
-        farmerId=farmer_id,
-        category=ExpenseCategory.FERTILIZER,
-        description="NPK 50kg bag",
-        amount=Decimal("1450.00"),
-    )
-    assert exp.amount == Decimal("1450.00")
-
-    # Reject zero amount
+    # notes > 500 chars rejected
     with pytest.raises(ValidationError):
-        ExpenseCreate(
-            farmerId=farmer_id,
-            category=ExpenseCategory.FERTILIZER,
-            description="NPK",
-            amount=Decimal("0.00"),
+        SaleCreate(
+            commodity_name="Tomato",
+            category="Vegetables",
+            district="Tenkasi",
+            market_name="Pavoorchatram",
+            quantity=Decimal("10"),
+            unit=SaleUnit.KG,
+            sale_date=today.isoformat(),
+            price_snapshot=Decimal("30"),
+            price_unit="Kg",
+            price_source=PriceSource.MANUAL,
+            notes="x" * 501,
         )
 
-
-def test_commission_rule_validation():
-    """Verify CommissionRule validation for bounds and date intervals."""
-    now = datetime.now(timezone.utc)
-    future = now + timedelta(days=30)
-    past = now - timedelta(days=5)
-
-    # Valid percentage rule
-    rule = CommissionRuleCreate(
-        name="Standard Vegetable Commission",
-        type=CommissionType.PERCENTAGE,
-        rate=Decimal("5.00"),
-        effectiveFrom=now,
-        effectiveTo=future,
-    )
-    assert rule.rate == Decimal("5.00")
-
-    # Reject percentage > 100
+    # Invalid total_amount rejected
     with pytest.raises(ValidationError):
-        CommissionRuleCreate(
-            name="Invalid Rule",
-            type=CommissionType.PERCENTAGE,
-            rate=Decimal("105.00"),
+        SaleCreate(
+            commodity_name="Tomato",
+            category="Vegetables",
+            district="Tenkasi",
+            market_name="Pavoorchatram",
+            quantity=Decimal("10"),
+            unit=SaleUnit.KG,
+            sale_date=today.isoformat(),
+            price_snapshot=Decimal("30"),
+            price_unit="Kg",
+            price_source=PriceSource.MANUAL,
+            total_amount=Decimal("999.00"),
         )
 
-    # Reject effectiveTo before effectiveFrom
-    with pytest.raises(ValidationError):
-        CommissionRuleCreate(
-            name="Invalid Dates",
-            rate=Decimal("5.00"),
-            effectiveFrom=now,
-            effectiveTo=past,
-        )
+    assert "owner_id" not in SalePublicResponse.model_fields
+    assert "deleted_at" not in SalePublicResponse.model_fields
+    assert "deleted_at" not in SalePrivateResponse.model_fields
 
 
-def test_audit_log_redaction():
-    """Verify sensitive fields in audit log metadata are automatically redacted."""
-    log = AuditLogCreate(
-        actorId="admin_123",
-        actorRole="admin",
-        action="UPDATE_USER",
-        targetType="farmer",
-        targetId="farmer_456",
-        metadata={
-            "field": "password",
-            "password": "unhashed_password",
-            "user_token": "secret_jwt_token",
-            "safe_field": "updated_name",
-        },
+def test_refresh_token_truncation_and_no_hash_exposure():
+    long_ua = "Mozilla/5.0 " + ("X" * 400)
+    rt = RefreshTokenCreate(
+        user_id=str(ObjectId()),
+        token_hash="a" * 64,
+        expires_at=datetime.now(timezone.utc) + timedelta(days=7),
+        user_agent=long_ua,
     )
-    assert log.metadata["password"] == "[REDACTED]"
-    assert log.metadata["user_token"] == "[REDACTED]"
-    assert log.metadata["safe_field"] == "updated_name"
+    assert rt.user_agent is not None
+    assert len(rt.user_agent) == MAX_USER_AGENT_LENGTH
+    assert "token_hash" not in RefreshTokenPublicResponse.model_fields
 
 
-def test_bson_document_helpers():
-    """Verify to_mongo_doc and from_mongo_doc conversions."""
+def test_audit_log_rejects_pii_and_allows_iso_dates():
+    ok = AuditLogCreate(
+        actor_id=str(ObjectId()),
+        actor_role="customer",
+        action="SALE_CREATED",
+        target_type="sale",
+        target_id=str(ObjectId()),
+        ip="127.0.0.1",
+        metadata={"sale_date": "2026-05-26", "commodity": "Tomato"},
+    )
+    assert ok.metadata["sale_date"] == "2026-05-26"
+
+    # Reject forbidden PII/secret keys
+    for bad_meta in (
+        {"password": "abc"},
+        {"phone": "x"},
+        {"phone_enc": "x"},
+        {"email": "hidden"},
+        {"nested": {"api_key": "123"}},
+    ):
+        with pytest.raises(ValidationError):
+            AuditLogCreate(
+                actor_id="sys",
+                actor_role="system",
+                action="TEST_ACTION",
+                target_type="user",
+                metadata=bad_meta,
+            )
+
+    # Reject PII-like values even under benign keys
+    for bad_value in ("ramesh@gmail.com", "9876543210", "+91 98765 43210"):
+        with pytest.raises(ValidationError):
+            AuditLogCreate(
+                actor_id="sys",
+                actor_role="system",
+                action="TEST_ACTION",
+                target_type="user",
+                metadata={"note": bad_value},
+            )
+
+
+def test_market_price_schema_matches_scraped_docs():
+    doc = MarketPriceInDB(
+        _id=str(ObjectId()),
+        market_name="Pavoorchatram",
+        commodity_name="Tomato",
+        date_scraped="2026-05-26",
+        category="Vegetables",
+        district="Tenkasi",
+        price=30,
+        price_min=None,
+        price_max=None,
+        price_modal=30,
+        unit="Kg",
+        variety="",
+        scraped_at=datetime(2026, 5, 26, 14, 21, 31, tzinfo=timezone.utc),
+        source_url="https://vayalagro.com/example",
+    )
+    assert doc.price == Decimal("30")
+    assert normalize_market_price_unit("Kg") == "kg"
+    assert normalize_market_price_unit("Ton") == "tonne"
+    assert normalize_market_price_unit("No's") == "piece"
+    assert normalize_market_price_unit("Quintal") == "quintal"
+
+
+def test_bson_decimal128_exact_round_trip():
     raw_id = str(ObjectId())
-    sample = {
-        "id": raw_id,
-        "name": "Wheat",
-        "price": Decimal("32.50"),
-        "nested": {"cost": Decimal("10.00")},
-    }
+    qty = Decimal("2.3")
+    price = Decimal("33.333")
+    sample = {"id": raw_id, "quantity": qty, "price_snapshot": price, "exact_total": qty * price}
+    mongo_doc = to_mongo_doc(sample)
+    assert isinstance(mongo_doc["_id"], ObjectId)
+    assert isinstance(mongo_doc["quantity"], Decimal128)
+    assert isinstance(mongo_doc["price_snapshot"], Decimal128)
+    assert isinstance(mongo_doc["exact_total"], Decimal128)
 
-    doc = to_mongo_doc(sample)
-    assert isinstance(doc["_id"], ObjectId)
-    assert str(doc["_id"]) == raw_id
-    assert isinstance(doc["price"], Decimal128)
-    assert isinstance(doc["nested"]["cost"], Decimal128)
-
-    restored = from_mongo_doc(doc)
+    restored = from_mongo_doc(mongo_doc)
     assert restored["id"] == raw_id
-    assert restored["price"] == Decimal("32.50")
-    assert restored["nested"]["cost"] == Decimal("10.00")
+    assert restored["quantity"] == Decimal("2.3")
+    assert restored["price_snapshot"] == Decimal("33.333")
+    assert restored["exact_total"] == Decimal("76.6659")
