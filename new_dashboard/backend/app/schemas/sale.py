@@ -1,152 +1,264 @@
 """
-Sale Data Model and Pydantic Schemas for HarvestHub New Dashboard.
-Enforces strict financial arithmetic, snapshot prices, and commission calculations.
-Prevents floating-point drift using Python Decimal with 2 decimal places (ROUND_HALF_UP).
+Sale Data Model and Strict Pydantic v2 Schemas (collection: sales).
+
+Security & precision guarantees:
+- Exact Decimal arithmetic converted to/from BSON Decimal128.
+- quantity must be > 0 and <= 1,000,000.
+- sale_date cannot be in the future (UTC).
+- owner_id and deleted_at are forbidden on input payloads (enforced by repository).
+- extra fields are strictly forbidden.
 """
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from enum import Enum
 from typing import Optional
+
 from pydantic import Field, field_validator, model_validator
+
 from app.schemas.common import (
-    MongoBaseModel,
-    TimeStampedModel,
+    ExactDecimal,
+    ISO_DATE_REGEX,
     PyObjectId,
-    Money,
-    validate_money,
+    StrictBaseModel,
+    StrictTimestampedModel,
+    ensure_utc,
 )
 
-
-class SaleStatus(str, Enum):
-    """Sale lifecycle status."""
-    COMPLETED = "completed"
-    PENDING = "pending"
-    CANCELLED = "cancelled"
+MAX_SALE_QUANTITY = Decimal("1000000")
+MAX_SALE_PRICE = Decimal("10000000")
 
 
-class PaymentStatus(str, Enum):
-    """Payment settlement status."""
-    PAID = "paid"
-    UNPAID = "unpaid"
-    PARTIAL = "partial"
+class SaleUnit(str, Enum):
+    """Standardized sale units."""
+    KG = "kg"
+    QUINTAL = "quintal"
+    TONNE = "tonne"
+    PIECE = "piece"
 
 
-class SaleBase(MongoBaseModel):
-    """Core attributes of a crop sale transaction."""
+class PriceSource(str, Enum):
+    """Origin of the price snapshot attached to a sale."""
+    SCRAPED = "scraped"
+    MANUAL = "manual"
 
-    farmerId: PyObjectId = Field(..., description="Referenced Farmer ObjectId")
-    productId: PyObjectId = Field(..., description="Referenced Product ObjectId")
-    district: str = Field(..., min_length=2, max_length=100, description="Transaction district")
-    quantity: Decimal = Field(..., gt=Decimal("0"), description="Quantity sold (must be strictly > 0)")
-    unit: str = Field(default="kg", min_length=1, max_length=20, description="Unit of measurement")
 
-    # Snapshot pricing captured at time of sale
-    marketPriceAtSale: Money = Field(
-        ...,
-        description="Snapshot benchmark market price per unit at sale time",
-    )
-    sellingPrice: Money = Field(
-        ...,
-        description="Actual agreed selling price per unit",
-    )
+# Explicit MongoDB field projections
+SALE_PRIVATE_PROJECTION = {
+    "_id": 1,
+    "owner_id": 1,
+    "commodity_name": 1,
+    "category": 1,
+    "district": 1,
+    "market_name": 1,
+    "quantity": 1,
+    "unit": 1,
+    "sale_date": 1,
+    "price_snapshot": 1,
+    "price_unit": 1,
+    "price_source_date": 1,
+    "price_source": 1,
+    "total_amount": 1,
+    "notes": 1,
+    "created_at": 1,
+    "updated_at": 1,
+}
 
-    @field_validator("sellingPrice", "marketPriceAtSale")
+SALE_PUBLIC_PROJECTION = {
+    "_id": 1,
+    "commodity_name": 1,
+    "category": 1,
+    "district": 1,
+    "market_name": 1,
+    "quantity": 1,
+    "unit": 1,
+    "sale_date": 1,
+    "price_snapshot": 1,
+    "price_unit": 1,
+    "price_source_date": 1,
+    "price_source": 1,
+    "total_amount": 1,
+    "created_at": 1,
+}
+
+
+def _normalize_sale_date(value: date | datetime | str) -> datetime:
+    """Parse sale_date into UTC datetime and reject future dates relative to UTC today."""
+    if isinstance(value, str):
+        stripped = value.strip()
+        if ISO_DATE_REGEX.match(stripped):
+            parsed = date.fromisoformat(stripped)
+            dt = datetime(parsed.year, parsed.month, parsed.day, tzinfo=timezone.utc)
+        else:
+            dt = ensure_utc(datetime.fromisoformat(stripped.replace("Z", "+00:00")))
+    elif isinstance(value, datetime):
+        dt = ensure_utc(value)
+    elif isinstance(value, date):
+        dt = datetime(value.year, value.month, value.day, tzinfo=timezone.utc)
+    else:
+        raise ValueError(f"Unsupported sale_date type: {type(value).__name__}")
+
+    today_utc = datetime.now(timezone.utc).date()
+    if dt.date() > today_utc:
+        raise ValueError("sale_date cannot be in the future.")
+    return dt
+
+
+def _normalize_price_source_date(value: Optional[date | datetime | str]) -> Optional[str]:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return ensure_utc(value).date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not ISO_DATE_REGEX.match(stripped):
+            raise ValueError("price_source_date must be formatted as YYYY-MM-DD.")
+        date.fromisoformat(stripped)
+        return stripped
+    raise ValueError(f"Unsupported price_source_date type: {type(value).__name__}")
+
+
+def compute_sale_total(quantity: Decimal, price_snapshot: Decimal) -> Decimal:
+    """Compute exact sale total using Decimal multiplication (rounded to 2dp only if >2dp)."""
+    exact = quantity * price_snapshot
+    return exact.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+class SaleCreate(StrictBaseModel):
+    """Sale creation payload. owner_id and deleted_at are intentionally absent and forbidden."""
+
+    commodity_name: str = Field(..., min_length=1, max_length=120)
+    category: str = Field(..., min_length=1, max_length=80)
+    district: str = Field(..., min_length=2, max_length=100)
+    market_name: str = Field(..., min_length=1, max_length=120)
+    quantity: ExactDecimal = Field(..., gt=Decimal("0"), le=MAX_SALE_QUANTITY)
+    unit: SaleUnit
+    sale_date: datetime
+    price_snapshot: ExactDecimal = Field(..., gt=Decimal("0"), le=MAX_SALE_PRICE)
+    price_unit: str = Field(..., min_length=1, max_length=20)
+    price_source_date: Optional[str] = Field(default=None, max_length=10)
+    price_source: PriceSource
+    total_amount: Optional[ExactDecimal] = Field(default=None, gt=Decimal("0"))
+    notes: Optional[str] = Field(default=None, max_length=500)
+
+    @field_validator("sale_date", mode="before")
     @classmethod
-    def validate_non_negative_prices(cls, v: Money) -> Money:
-        """Ensure prices are non-negative."""
-        d = validate_money(v)
-        if d < Decimal("0.00"):
-            raise ValueError("Price cannot be negative")
-        return d
+    def validate_sale_date(cls, v: date | datetime | str) -> datetime:
+        return _normalize_sale_date(v)
 
-    # Financial totals (enforced by model_validator)
-    grossAmount: Optional[Money] = Field(
-        default=None,
-        description="Gross revenue (quantity * sellingPrice)",
-    )
-    commissionRateAtSale: Decimal = Field(
-        default=Decimal("0.00"),
-        ge=Decimal("0.00"),
-        le=Decimal("100.00"),
-        description="Snapshot commission percentage applied (0.00% to 100.00%)",
-    )
-    commissionAmount: Optional[Money] = Field(
-        default=None,
-        description="Commission deducted (grossAmount * commissionRate / 100)",
-    )
-    netAmount: Optional[Money] = Field(
-        default=None,
-        description="Net farmer payout (grossAmount - commissionAmount)",
-    )
-
-    saleDate: datetime = Field(
-        default_factory=lambda: datetime.now(timezone.utc),
-        description="Date and time of sale",
-    )
-    status: SaleStatus = Field(default=SaleStatus.COMPLETED, description="Sale status")
-    paymentStatus: PaymentStatus = Field(default=PaymentStatus.PAID, description="Payment status")
-    notes: Optional[str] = Field(default=None, max_length=500, description="Optional sale remarks")
+    @field_validator("price_source_date", mode="before")
+    @classmethod
+    def validate_price_source_date(cls, v: Optional[date | datetime | str]) -> Optional[str]:
+        return _normalize_price_source_date(v)
 
     @model_validator(mode="after")
-    def compute_and_enforce_financials(self) -> "SaleBase":
-        """
-        Enforce strict financial arithmetic:
-        1. grossAmount = quantity * sellingPrice
-        2. commissionAmount = grossAmount * (commissionRateAtSale / 100)
-        3. netAmount = grossAmount - commissionAmount
-        Computes missing fields or verifies provided values within 0.02 tolerance.
-        """
-        # 1. Gross Amount
-        computed_gross = (self.quantity * self.sellingPrice).quantize(
-            Decimal("0.01"), rounding=ROUND_HALF_UP
-        )
-        if self.grossAmount is not None:
-            if abs(self.grossAmount - computed_gross) > Decimal("0.02"):
+    def verify_or_compute_total(self) -> "SaleCreate":
+        expected = compute_sale_total(self.quantity, self.price_snapshot)
+        if self.total_amount is not None:
+            if abs(self.total_amount - expected) > Decimal("0.01"):
                 raise ValueError(
-                    f"grossAmount ({self.grossAmount}) does not match quantity * sellingPrice ({computed_gross})"
+                    f"total_amount ({self.total_amount}) does not match quantity * price_snapshot ({expected})."
                 )
         else:
-            self.grossAmount = computed_gross
-
-        # 2. Commission Amount
-        computed_comm = (
-            self.grossAmount * (self.commissionRateAtSale / Decimal("100"))
-        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        if self.commissionAmount is not None:
-            if abs(self.commissionAmount - computed_comm) > Decimal("0.02"):
-                raise ValueError(
-                    f"commissionAmount ({self.commissionAmount}) does not match expected ({computed_comm})"
-                )
-        else:
-            self.commissionAmount = computed_comm
-
-        # 3. Net Amount
-        computed_net = (self.grossAmount - self.commissionAmount).quantize(
-            Decimal("0.01"), rounding=ROUND_HALF_UP
-        )
-        if self.netAmount is not None:
-            if abs(self.netAmount - computed_net) > Decimal("0.02"):
-                raise ValueError(
-                    f"netAmount ({self.netAmount}) does not match grossAmount - commissionAmount ({computed_net})"
-                )
-        else:
-            self.netAmount = computed_net
-
+            self.total_amount = expected
         return self
 
 
-class SaleCreate(SaleBase):
-    """Schema for recording a new crop sale."""
-    pass
+class SaleUpdate(StrictBaseModel):
+    """Sale partial update payload. owner_id and deleted_at are intentionally absent and forbidden."""
+
+    commodity_name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    category: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    district: Optional[str] = Field(default=None, min_length=2, max_length=100)
+    market_name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    quantity: Optional[ExactDecimal] = Field(default=None, gt=Decimal("0"), le=MAX_SALE_QUANTITY)
+    unit: Optional[SaleUnit] = None
+    sale_date: Optional[datetime] = None
+    price_snapshot: Optional[ExactDecimal] = Field(default=None, gt=Decimal("0"), le=MAX_SALE_PRICE)
+    price_unit: Optional[str] = Field(default=None, min_length=1, max_length=20)
+    price_source_date: Optional[str] = Field(default=None, max_length=10)
+    price_source: Optional[PriceSource] = None
+    notes: Optional[str] = Field(default=None, max_length=500)
+
+    @field_validator("sale_date", mode="before")
+    @classmethod
+    def validate_sale_date(cls, v: Optional[date | datetime | str]) -> Optional[datetime]:
+        return _normalize_sale_date(v) if v is not None else None
+
+    @field_validator("price_source_date", mode="before")
+    @classmethod
+    def validate_price_source_date(cls, v: Optional[date | datetime | str]) -> Optional[str]:
+        return _normalize_price_source_date(v)
 
 
-class SaleInDB(SaleBase, TimeStampedModel):
-    """Sale document representation stored in MongoDB."""
+class SaleInDB(StrictTimestampedModel):
+    """Full sale document stored in MongoDB."""
 
     id: Optional[PyObjectId] = Field(default=None, alias="_id")
+    owner_id: PyObjectId
+    commodity_name: str = Field(..., min_length=1, max_length=120)
+    category: str = Field(..., min_length=1, max_length=80)
+    district: str = Field(..., min_length=2, max_length=100)
+    market_name: str = Field(..., min_length=1, max_length=120)
+    quantity: ExactDecimal = Field(..., gt=Decimal("0"), le=MAX_SALE_QUANTITY)
+    unit: SaleUnit
+    sale_date: datetime
+    price_snapshot: ExactDecimal = Field(..., gt=Decimal("0"), le=MAX_SALE_PRICE)
+    price_unit: str = Field(..., min_length=1, max_length=20)
+    price_source_date: Optional[str] = Field(default=None, max_length=10)
+    price_source: PriceSource
+    total_amount: ExactDecimal = Field(..., gt=Decimal("0"))
+    notes: Optional[str] = Field(default=None, max_length=500)
+    deleted_at: Optional[datetime] = Field(default=None)
+
+    @field_validator("sale_date")
+    @classmethod
+    def validate_sale_date_utc(cls, v: datetime) -> datetime:
+        return ensure_utc(v)
+
+    @field_validator("deleted_at")
+    @classmethod
+    def validate_deleted_at(cls, v: Optional[datetime]) -> Optional[datetime]:
+        return ensure_utc(v) if v is not None else None
 
 
-class SaleResponse(SaleBase, TimeStampedModel):
-    """Sale representation returned to client APIs."""
+class SalePublicResponse(StrictBaseModel):
+    """Public/anonymized sale summary — excludes owner_id, notes, and deleted_at."""
 
-    id: str = Field(..., description="Unique sale identifier")
+    id: str = Field(..., min_length=24, max_length=24)
+    commodity_name: str
+    category: str
+    district: str
+    market_name: str
+    quantity: ExactDecimal
+    unit: SaleUnit
+    sale_date: datetime
+    price_snapshot: ExactDecimal
+    price_unit: str
+    price_source_date: Optional[str] = None
+    price_source: PriceSource
+    total_amount: ExactDecimal
+    created_at: datetime
+
+
+class SalePrivateResponse(StrictBaseModel):
+    """Owner's private sale record — excludes deleted_at."""
+
+    id: str = Field(..., min_length=24, max_length=24)
+    owner_id: str = Field(..., min_length=24, max_length=24)
+    commodity_name: str
+    category: str
+    district: str
+    market_name: str
+    quantity: ExactDecimal
+    unit: SaleUnit
+    sale_date: datetime
+    price_snapshot: ExactDecimal
+    price_unit: str
+    price_source_date: Optional[str] = None
+    price_source: PriceSource
+    total_amount: ExactDecimal
+    notes: Optional[str] = None
+    created_at: datetime
+    updated_at: datetime
