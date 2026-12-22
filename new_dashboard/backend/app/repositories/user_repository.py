@@ -2,16 +2,18 @@
 User Repositories (collection: users).
 
 Separation of duties:
-- UserRepository: scoped lookup by email or user_id only. NO list-all method exists.
+- UserRepository: scoped auth/account lookups and updates; NO list-all method exists.
   Standard read methods use USER_PRIVATE_PROJECTION (never fetch password_hash).
 - AdminUserRepository: separate admin-only read repository returning AdminUserView
   with strictly masked email and phone values (never fetches password_hash).
 """
-from typing import Dict, List, Mapping, Optional, Union
+from datetime import datetime, timedelta
+from typing import Dict, List, Mapping, Optional, Tuple, Union
 
 from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorCollection
-from pymongo import DESCENDING
+from pymongo import DESCENDING, ReturnDocument
+from pymongo.errors import DuplicateKeyError
 
 from app.core.crypto import decrypt_field
 from app.core.masking import mask_email, mask_phone
@@ -25,7 +27,12 @@ from app.schemas.user import (
     UserCreate,
     UserInDB,
     UserPrivateResponse,
+    UserRole,
 )
+
+
+class DuplicateEmailError(ValueError):
+    """Raised when attempting to create a user with an already-registered email."""
 
 
 def _parse_oid(value: Union[str, ObjectId]) -> ObjectId:
@@ -37,7 +44,7 @@ def _parse_oid(value: Union[str, ObjectId]) -> ObjectId:
 
 
 class UserRepository:
-    """User lookup and creation repository (no list-all method exposed)."""
+    """User lookup and account-state repository (no list-all method exposed)."""
 
     def __init__(self, collection: AsyncIOMotorCollection) -> None:
         if collection is None:
@@ -56,11 +63,15 @@ class UserRepository:
             "email_verified": False,
             "failed_login_count": 0,
             "locked_until": None,
+            "token_version": 0,
             "created_at": now,
             "updated_at": now,
             "deleted_at": None,
         }
-        result = await self._collection.insert_one(payload)
+        try:
+            result = await self._collection.insert_one(payload)
+        except DuplicateKeyError as exc:
+            raise DuplicateEmailError("An account with this email already exists.") from exc
         doc = await self._collection.find_one(
             {"_id": result.inserted_id, "deleted_at": None},
             USER_PRIVATE_PROJECTION,
@@ -68,6 +79,34 @@ class UserRepository:
         if doc is None:
             raise RuntimeError("Created user could not be retrieved.")
         return UserPrivateResponse.model_validate(from_mongo_doc(doc))
+
+    async def create_invited_admin(self, email: str) -> UserInDB:
+        """Create an invited admin account without a password (must set via 48h invite link)."""
+        now = utc_now()
+        payload = {
+            "email": normalize_email(email),
+            "password_hash": None,
+            "role": UserRole.ADMIN.value,
+            "is_active": True,
+            "email_verified": False,
+            "failed_login_count": 0,
+            "locked_until": None,
+            "token_version": 0,
+            "created_at": now,
+            "updated_at": now,
+            "deleted_at": None,
+        }
+        try:
+            result = await self._collection.insert_one(payload)
+        except DuplicateKeyError as exc:
+            raise DuplicateEmailError("An account with this email already exists.") from exc
+        doc = await self._collection.find_one(
+            {"_id": result.inserted_id, "deleted_at": None},
+            USER_AUTH_PROJECTION,
+        )
+        if doc is None:
+            raise RuntimeError("Invited admin could not be retrieved.")
+        return UserInDB.model_validate(from_mongo_doc(doc))
 
     async def find_by_email(self, email: str) -> Optional[UserPrivateResponse]:
         normalized = normalize_email(email)
@@ -78,10 +117,19 @@ class UserRepository:
         return UserPrivateResponse.model_validate(from_mongo_doc(doc)) if doc else None
 
     async def find_auth_by_email(self, email: str) -> Optional[UserInDB]:
-        """Dedicated email lookup including password_hash for future auth layer only."""
+        """Dedicated email lookup including password_hash/token_version for auth flow."""
         normalized = normalize_email(email)
         doc = await self._collection.find_one(
             {"email": normalized, "deleted_at": None},
+            USER_AUTH_PROJECTION,
+        )
+        return UserInDB.model_validate(from_mongo_doc(doc)) if doc else None
+
+    async def find_auth_by_id(self, user_id: Union[str, ObjectId]) -> Optional[UserInDB]:
+        """Dedicated ID lookup including role/is_active/token_version for request auth."""
+        oid = _parse_oid(user_id)
+        doc = await self._collection.find_one(
+            {"_id": oid, "deleted_at": None},
             USER_AUTH_PROJECTION,
         )
         return UserInDB.model_validate(from_mongo_doc(doc)) if doc else None
@@ -94,12 +142,172 @@ class UserRepository:
         )
         return UserPrivateResponse.model_validate(from_mongo_doc(doc)) if doc else None
 
+    async def exists_super_admin(self) -> bool:
+        doc = await self._collection.find_one(
+            {"role": UserRole.SUPER_ADMIN.value},
+            {"_id": 1},
+        )
+        return doc is not None
+
+    async def mark_email_verified(self, user_id: Union[str, ObjectId]) -> Optional[UserInDB]:
+        oid = _parse_oid(user_id)
+        now = utc_now()
+        doc = await self._collection.find_one_and_update(
+            {"_id": oid, "deleted_at": None},
+            {"$set": {"email_verified": True, "updated_at": now}},
+            projection=USER_AUTH_PROJECTION,
+            return_document=ReturnDocument.AFTER,
+        )
+        return UserInDB.model_validate(from_mongo_doc(doc)) if doc else None
+
+    async def promote_to_super_admin_atomic(
+        self,
+        user_id: Union[str, ObjectId],
+    ) -> Tuple[bool, Optional[UserInDB]]:
+        """
+        Promote verified user to super_admin ONLY if no super_admin exists.
+        Protected at DB layer by unique partial index idx_users_single_super_admin_unique.
+        """
+        oid = _parse_oid(user_id)
+        if await self.exists_super_admin():
+            current = await self.find_auth_by_id(oid)
+            return False, current
+
+        now = utc_now()
+        try:
+            doc = await self._collection.find_one_and_update(
+                {"_id": oid, "deleted_at": None, "email_verified": True, "is_active": True},
+                {
+                    "$set": {"role": UserRole.SUPER_ADMIN.value, "updated_at": now},
+                    "$inc": {"token_version": 1},
+                },
+                projection=USER_AUTH_PROJECTION,
+                return_document=ReturnDocument.AFTER,
+            )
+        except DuplicateKeyError:
+            current = await self.find_auth_by_id(oid)
+            return False, current
+
+        if doc is None:
+            return False, await self.find_auth_by_id(oid)
+        return True, UserInDB.model_validate(from_mongo_doc(doc))
+
+    async def record_failed_login(
+        self,
+        user_id: Union[str, ObjectId],
+        *,
+        max_attempts: int = 5,
+        lockout_minutes: int = 15,
+    ) -> Tuple[int, Optional[datetime]]:
+        """
+        Atomically increment failed_login_count and set locked_until when reaching max_attempts.
+        If a previous lockout window has already expired, starts a fresh count from 1.
+        """
+        oid = _parse_oid(user_id)
+        now = utc_now()
+        lock_until_target = now + timedelta(minutes=lockout_minutes)
+
+        # Reset counter first if a prior lockout window already expired
+        await self._collection.update_one(
+            {"_id": oid, "deleted_at": None, "locked_until": {"$lte": now}},
+            {"$set": {"failed_login_count": 0, "locked_until": None, "updated_at": now}},
+        )
+
+        doc = await self._collection.find_one_and_update(
+            {"_id": oid, "deleted_at": None},
+            {"$inc": {"failed_login_count": 1}, "$set": {"updated_at": now}},
+            projection=USER_AUTH_PROJECTION,
+            return_document=ReturnDocument.AFTER,
+        )
+        if doc is None:
+            return 0, None
+
+        count = int(doc.get("failed_login_count", 0))
+        locked_until = doc.get("locked_until")
+        if count >= max_attempts and locked_until is None:
+            locked_doc = await self._collection.find_one_and_update(
+                {"_id": oid, "deleted_at": None, "failed_login_count": {"$gte": max_attempts}},
+                {"$set": {"locked_until": lock_until_target, "updated_at": now}},
+                projection=USER_AUTH_PROJECTION,
+                return_document=ReturnDocument.AFTER,
+            )
+            if locked_doc is not None:
+                locked_until = locked_doc.get("locked_until")
+
+        return count, locked_until
+
+    async def reset_login_failures(
+        self,
+        user_id: Union[str, ObjectId],
+        *,
+        rehashed_password: Optional[str] = None,
+    ) -> None:
+        oid = _parse_oid(user_id)
+        now = utc_now()
+        updates: Dict[str, object] = {
+            "failed_login_count": 0,
+            "locked_until": None,
+            "updated_at": now,
+        }
+        if rehashed_password is not None:
+            updates["password_hash"] = rehashed_password
+        await self._collection.update_one(
+            {"_id": oid, "deleted_at": None},
+            {"$set": updates},
+        )
+
+    async def update_password_and_bump_version(
+        self,
+        user_id: Union[str, ObjectId],
+        new_password_hash: str,
+        *,
+        verify_email: bool = False,
+    ) -> Optional[UserInDB]:
+        oid = _parse_oid(user_id)
+        now = utc_now()
+        sets: Dict[str, object] = {
+            "password_hash": new_password_hash,
+            "failed_login_count": 0,
+            "locked_until": None,
+            "updated_at": now,
+        }
+        if verify_email:
+            sets["email_verified"] = True
+        doc = await self._collection.find_one_and_update(
+            {"_id": oid, "deleted_at": None},
+            {"$set": sets, "$inc": {"token_version": 1}},
+            projection=USER_AUTH_PROJECTION,
+            return_document=ReturnDocument.AFTER,
+        )
+        return UserInDB.model_validate(from_mongo_doc(doc)) if doc else None
+
+    async def update_role_and_bump_version(
+        self,
+        user_id: Union[str, ObjectId],
+        new_role: UserRole,
+    ) -> Optional[UserInDB]:
+        """Update role (customer <-> admin only) and bump token_version to invalidate JWTs."""
+        if new_role == UserRole.SUPER_ADMIN:
+            raise ValueError("Cannot assign super_admin via generic role update.")
+        oid = _parse_oid(user_id)
+        now = utc_now()
+        doc = await self._collection.find_one_and_update(
+            {"_id": oid, "deleted_at": None, "role": {"$ne": UserRole.SUPER_ADMIN.value}},
+            {"$set": {"role": new_role.value, "updated_at": now}, "$inc": {"token_version": 1}},
+            projection=USER_AUTH_PROJECTION,
+            return_document=ReturnDocument.AFTER,
+        )
+        return UserInDB.model_validate(from_mongo_doc(doc)) if doc else None
+
     async def soft_delete(self, user_id: Union[str, ObjectId]) -> bool:
         oid = _parse_oid(user_id)
         now = utc_now()
         result = await self._collection.update_one(
             {"_id": oid, "deleted_at": None},
-            {"$set": {"deleted_at": now, "is_active": False, "updated_at": now}},
+            {
+                "$set": {"deleted_at": now, "is_active": False, "updated_at": now},
+                "$inc": {"token_version": 1},
+            },
         )
         return result.modified_count == 1
 

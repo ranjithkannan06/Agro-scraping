@@ -5,8 +5,8 @@ Security guarantees:
 - Inherits strict ownership scoping from OwnedRepository.
 - Encrypts plaintext phone into phone_enc (AES-256-GCM, versioned) and stores phone_bidx
   (HMAC-SHA256) on every write. Plaintext phone is NEVER written to MongoDB.
+- Supports creating minimal consent-backed profiles at signup (phone/district added later).
 - Decrypts phone_enc strictly in memory on read; never returns phone_enc or phone_bidx.
-- Public views expose masked phone only.
 """
 from typing import Any, Dict, List, Mapping, Optional, Union
 
@@ -18,7 +18,9 @@ from app.core.masking import mask_phone
 from app.repositories.base import OwnedRepository
 from app.schemas.profile import (
     PROFILE_DB_READ_PROJECTION,
+    PROFILE_NAME_PROJECTION,
     PROFILE_PUBLIC_PROJECTION,
+    MinimalProfileCreate,
     ProfileCreate,
     ProfilePrivateResponse,
     ProfilePublicResponse,
@@ -32,18 +34,24 @@ def _to_private_response(
     key: Optional[bytes] = None,
     keys: Optional[Mapping[str, bytes]] = None,
 ) -> ProfilePrivateResponse:
-    phone_plain = decrypt_field(doc["phone_enc"], key=key, keys=keys)
+    phone_plain: Optional[str] = None
+    phone_masked: Optional[str] = None
+    if doc.get("phone_enc"):
+        phone_plain = decrypt_field(doc["phone_enc"], key=key, keys=keys)
+        phone_masked = mask_phone(phone_plain) or "***"
+
     return ProfilePrivateResponse(
         id=doc["id"],
         owner_id=doc["owner_id"],
         full_name=doc["full_name"],
         phone=phone_plain,
-        phone_masked=mask_phone(phone_plain) or "***",
+        phone_masked=phone_masked,
         village=doc.get("village"),
-        district=doc["district"],
+        district=doc.get("district"),
         state=doc["state"],
         land_acres=doc.get("land_acres"),
         preferred_language=doc["preferred_language"],
+        consent_accepted=doc.get("consent_accepted", True),
         consent_version=doc["consent_version"],
         consent_at=doc["consent_at"],
         created_at=doc["created_at"],
@@ -58,7 +66,7 @@ def _to_public_response(
     keys: Optional[Mapping[str, bytes]] = None,
 ) -> ProfilePublicResponse:
     phone_masked: Optional[str] = None
-    if "phone_enc" in doc and doc["phone_enc"]:
+    if doc.get("phone_enc"):
         phone_plain = decrypt_field(doc["phone_enc"], key=key, keys=keys)
         phone_masked = mask_phone(phone_plain)
     return ProfilePublicResponse(
@@ -67,7 +75,7 @@ def _to_public_response(
         full_name=doc["full_name"],
         phone_masked=phone_masked,
         village=doc.get("village"),
-        district=doc["district"],
+        district=doc.get("district"),
         state=doc["state"],
         land_acres=doc.get("land_acres"),
         preferred_language=doc["preferred_language"],
@@ -101,10 +109,31 @@ class ProfileRepository(OwnedRepository):
             "phone_bidx": phone_blind_index(normalized, key=self._bidx_key),
         }
 
+    async def create_minimal(self, data: MinimalProfileCreate) -> ProfilePrivateResponse:
+        """Create a minimal consent-backed profile at user signup."""
+        if not isinstance(data, MinimalProfileCreate):
+            data = MinimalProfileCreate.model_validate(data)
+        payload = {
+            "full_name": data.full_name,
+            "phone_enc": None,
+            "phone_bidx": None,
+            "village": None,
+            "district": None,
+            "state": "Tamil Nadu",
+            "land_acres": None,
+            "preferred_language": data.preferred_language.value,
+            "consent_accepted": data.consent_accepted,
+            "consent_version": data.consent_version,
+            "consent_at": data.consent_at,
+        }
+        doc = await self.insert_one(payload, projection=PROFILE_DB_READ_PROJECTION)
+        return _to_private_response(doc, key=self._enc_key, keys=self._enc_keys)
+
     async def create(self, data: ProfileCreate) -> ProfilePrivateResponse:
         if not isinstance(data, ProfileCreate):
             data = ProfileCreate.model_validate(data)
         payload = data.model_dump(exclude={"phone"})
+        payload["consent_accepted"] = True
         payload.update(self._encrypt_phone_fields(data.phone))
         doc = await self.insert_one(payload, projection=PROFILE_DB_READ_PROJECTION)
         return _to_private_response(doc, key=self._enc_key, keys=self._enc_keys)
@@ -112,6 +141,10 @@ class ProfileRepository(OwnedRepository):
     async def get_my_profile(self) -> Optional[ProfilePrivateResponse]:
         doc = await self.find_one(projection=PROFILE_DB_READ_PROJECTION)
         return _to_private_response(doc, key=self._enc_key, keys=self._enc_keys) if doc else None
+
+    async def get_display_name(self) -> Optional[str]:
+        doc = await self.find_one(projection=PROFILE_NAME_PROJECTION)
+        return doc.get("full_name") if doc else None
 
     async def get_by_id(self, profile_id: Union[str, ObjectId]) -> Optional[ProfilePrivateResponse]:
         doc = await self.find_one(profile_id, projection=PROFILE_DB_READ_PROJECTION)
