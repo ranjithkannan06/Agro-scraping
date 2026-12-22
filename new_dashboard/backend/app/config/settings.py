@@ -132,6 +132,12 @@ class Settings(BaseSettings):
     SMTP_FROM_EMAIL: Optional[str] = None
     SMTP_USE_TLS: bool = True
 
+    # Phases 3 & 4 Domain & Compliance Settings (non-secret defaults)
+    CURRENT_CONSENT_VERSION: str = Field(default="1.0", min_length=1, max_length=32)
+    REVEAL_PHONE_DAILY_LIMIT: int = Field(default=20, ge=1, le=1000)
+    DELETION_GRACE_DAYS: int = Field(default=30, ge=1, le=365)
+    PRICE_LOOKBACK_DAYS: int = Field(default=14, ge=1, le=365)
+
     @field_validator("MONGODB_URI")
     @classmethod
     def validate_mongodb_uri(cls, v: str) -> str:
