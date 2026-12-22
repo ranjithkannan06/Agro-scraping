@@ -1,18 +1,20 @@
 """
 HarvestHub New Dashboard — FastAPI Application Entry Point.
-Segment 2: Database Foundation & Data Models.
 """
 import logging
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.config.settings import settings
 from app.api import api_router
-from app.database import init_db, close_db, check_db_health
+from app.auth.dependencies import allow_public
+from app.config.settings import settings
+from app.database import check_db_health, close_db, init_db
+from app.middleware.csrf import CSRFMiddleware
+from app.routes import admin_router, auth_router
 
-# Configure structured logging
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -24,10 +26,8 @@ logger = logging.getLogger("new_dashboard")
 async def lifespan(app: FastAPI):
     """Application lifespan manager."""
     logger.info("Starting %s v%s on port %d...", settings.APP_NAME, settings.APP_VERSION, settings.PORT)
-    # Initialize MongoDB connection and safe indexes non-destructively
     await init_db()
     yield
-    # Safely close MongoDB connection pool
     await close_db()
     logger.info("Shutting down %s cleanly.", settings.APP_NAME)
 
@@ -41,20 +41,25 @@ app = FastAPI(
     redoc_url="/redoc" if settings.DEBUG else None,
 )
 
-# CORS middleware — restricted to configured local dev frontend origins
+# Double-submit CSRF middleware (innermost before CORS wraps responses)
+app.add_middleware(CSRFMiddleware)
+
+# CORS middleware — restricted to configured frontend origins
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.ALLOWED_ORIGINS,
     allow_credentials=True,
-    allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-CSRF-Token", "X-Client"],
 )
 
-# Register API Router (/api/v1)
+# Register Phase 1 & Phase 2 routers
 app.include_router(api_router, prefix="/api")
+app.include_router(auth_router, prefix="/auth", tags=["Auth"])
+app.include_router(admin_router, prefix="/admin", tags=["Admin"])
 
 
-@app.get("/health", tags=["Health"])
+@app.get("/health", tags=["Health"], dependencies=[Depends(allow_public)])
 async def root_health():
     """Convenience top-level health probe."""
     db_health = await check_db_health()
@@ -69,7 +74,7 @@ async def root_health():
     )
 
 
-@app.get("/", tags=["Root"])
+@app.get("/", tags=["Root"], dependencies=[Depends(allow_public)])
 async def root():
     """Root endpoint verifying API foundation."""
     return {
