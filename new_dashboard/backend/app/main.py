@@ -13,7 +13,14 @@ from app.auth.dependencies import allow_public
 from app.config.settings import settings
 from app.database import check_db_health, close_db, init_db
 from app.middleware.csrf import CSRFMiddleware
-from app.routes import admin_router, auth_router
+from app.routes import (
+    admin_router,
+    admin_users_router,
+    auth_router,
+    prices_router,
+    profile_router,
+    sales_router,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -53,10 +60,14 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type", "X-CSRF-Token", "X-Client"],
 )
 
-# Register Phase 1 & Phase 2 routers
+# Register Phase 1–4 routers (stub routers mounted so main.py stays frozen)
 app.include_router(api_router, prefix="/api")
 app.include_router(auth_router, prefix="/auth", tags=["Auth"])
+app.include_router(admin_users_router, prefix="/admin", tags=["Admin Users"])
 app.include_router(admin_router, prefix="/admin", tags=["Admin"])
+app.include_router(profile_router)
+app.include_router(prices_router)
+app.include_router(sales_router)
 
 
 @app.get("/health", tags=["Health"], dependencies=[Depends(allow_public)])
