@@ -55,20 +55,38 @@ async def test_database_connection_and_idempotent_indexes():
         # Run create_indexes TWICE to confirm idempotency
         first = await create_indexes(db)
         second = await create_indexes(db)
-        expected_colls = {"users", "profiles", "sales", "refresh_tokens", "audit_logs", "market_prices"}
+        expected_colls = {
+            "users",
+            "profiles",
+            "sales",
+            "refresh_tokens",
+            "email_verification_tokens",
+            "password_reset_tokens",
+            "audit_logs",
+            "market_prices",
+        }
         assert set(INDEX_DEFINITIONS.keys()) == expected_colls
         for coll_name in expected_colls:
             assert first[coll_name]["status"] == "success"
             assert second[coll_name]["status"] == "success"
 
-        # Verify TTL index on refresh_tokens.expires_at
+        # Verify TTL indexes
         rt_indexes = {idx["name"]: idx async for idx in db["refresh_tokens"].list_indexes()}
         assert rt_indexes["idx_refresh_tokens_token_hash_unique"].get("unique") is True
         assert rt_indexes["idx_refresh_tokens_expires_at_ttl"].get("expireAfterSeconds") == 0
 
-        # Verify unique indexes on users.email and profiles.owner_id
+        ev_indexes = {idx["name"]: idx async for idx in db["email_verification_tokens"].list_indexes()}
+        assert ev_indexes["idx_email_verification_token_hash_unique"].get("unique") is True
+        assert ev_indexes["idx_email_verification_expires_at_ttl"].get("expireAfterSeconds") == 0
+
+        pr_indexes = {idx["name"]: idx async for idx in db["password_reset_tokens"].list_indexes()}
+        assert pr_indexes["idx_password_reset_token_hash_unique"].get("unique") is True
+        assert pr_indexes["idx_password_reset_expires_at_ttl"].get("expireAfterSeconds") == 0
+
+        # Verify unique indexes on users.email, users single super_admin, and profiles.owner_id
         user_indexes = {idx["name"]: idx async for idx in db["users"].list_indexes()}
         assert user_indexes["idx_users_email_unique"].get("unique") is True
+        assert user_indexes["idx_users_single_super_admin_unique"].get("unique") is True
 
         prof_indexes = {idx["name"]: idx async for idx in db["profiles"].list_indexes()}
         assert prof_indexes["idx_profiles_owner_id_unique"].get("unique") is True

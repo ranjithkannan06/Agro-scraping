@@ -15,7 +15,7 @@ from pathlib import Path
 from app.repositories import AuditRepository, PublicPriceRepository, UserRepository
 
 APP_DIR = Path(__file__).resolve().parents[1] / "app"
-BOUNDARY_DIRS = ("api", "routes", "services")
+BOUNDARY_DIRS = ("api", "routes", "services", "auth", "middleware")
 FORBIDDEN_IMPORTS = ("pymongo", "motor", "bson")
 FORBIDDEN_CALLS = ("get_database", "get_client")
 WRITE_METHOD_SUBSTRINGS = (
@@ -115,3 +115,39 @@ def test_no_customer_layer_code_writes_to_market_prices():
             violations.append(f"{py_file}: unexpected reference to market_prices")
 
     assert not violations, "Customer-facing layer touches/writes market_prices:\n" + "\n".join(violations)
+
+
+def test_default_deny_every_route_declares_auth_or_explicit_public_marker():
+    """
+    Default-deny guardrail: every FastAPI route must explicitly declare either
+    require_role(...) or allow_public so no unprotected route can be added silently.
+    """
+    from fastapi.routing import APIRoute
+    from app.main import app
+    from app.schemas import UserRole
+
+    framework_paths = {"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
+    missing_security = []
+    admin_violations = []
+
+    for route in app.routes:
+        if not isinstance(route, APIRoute) or route.path in framework_paths:
+            continue
+
+        dep_calls = [dep.call for dep in route.dependant.dependencies]
+        is_public = any(getattr(call, "_is_public_route_marker", False) for call in dep_calls)
+        role_sets = [getattr(call, "_required_roles", None) for call in dep_calls]
+        role_sets = [rs for rs in role_sets if rs is not None]
+
+        if not is_public and not role_sets:
+            missing_security.append(f"{sorted(route.methods)} {route.path}")
+
+        if route.path.startswith("/admin"):
+            if is_public or not role_sets:
+                admin_violations.append(f"{sorted(route.methods)} {route.path}: missing require_role")
+            for rs in role_sets:
+                if UserRole.CUSTOMER in rs:
+                    admin_violations.append(f"{sorted(route.methods)} {route.path}: allows CUSTOMER")
+
+    assert not missing_security, f"Routes missing require_role or allow_public: {missing_security}"
+    assert not admin_violations, f"Admin route RBAC violations: {admin_violations}"

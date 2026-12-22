@@ -240,6 +240,7 @@ def test_refresh_token_truncation_and_no_hash_exposure():
     rt = RefreshTokenCreate(
         user_id=str(ObjectId()),
         token_hash="a" * 64,
+        family_id="family_" + ("b" * 24),
         expires_at=datetime.now(timezone.utc) + timedelta(days=7),
         user_agent=long_ua,
     )
@@ -248,7 +249,7 @@ def test_refresh_token_truncation_and_no_hash_exposure():
     assert "token_hash" not in RefreshTokenPublicResponse.model_fields
 
 
-def test_audit_log_rejects_pii_and_allows_iso_dates():
+def test_audit_log_rejects_pii_and_allows_iso_dates_and_masked_email():
     ok = AuditLogCreate(
         actor_id=str(ObjectId()),
         actor_role="customer",
@@ -256,9 +257,21 @@ def test_audit_log_rejects_pii_and_allows_iso_dates():
         target_type="sale",
         target_id=str(ObjectId()),
         ip="127.0.0.1",
-        metadata={"sale_date": "2026-05-26", "commodity": "Tomato"},
+        user_agent="TestClient/1.0",
+        metadata={"sale_date": "2026-05-26", "commodity": "Tomato", "email_masked": "r***@gmail.com"},
     )
     assert ok.metadata["sale_date"] == "2026-05-26"
+    assert ok.metadata["email_masked"] == "r***@gmail.com"
+
+    # Reject unmasked email stored under email_masked
+    with pytest.raises(ValidationError):
+        AuditLogCreate(
+            actor_id="sys",
+            actor_role="system",
+            action="TEST_ACTION",
+            target_type="user",
+            metadata={"email_masked": "ramesh@gmail.com"},
+        )
 
     # Reject forbidden PII/secret keys
     for bad_meta in (
