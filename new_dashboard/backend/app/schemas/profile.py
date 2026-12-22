@@ -3,6 +3,7 @@ Profile Data Model and Strict Pydantic v2 Schemas (collection: profiles, replaci
 
 Security guarantees:
 - phone is NEVER stored in plaintext; ProfileInDB stores only phone_enc and phone_bidx.
+- Minimal profile created at signup stores consent + full_name with optional phone/district.
 - ProfileCreate / ProfileUpdate forbid extra fields (including owner_id injection).
 - Public and Private response models NEVER expose phone_enc or phone_bidx.
 - Explicit projections govern every MongoDB query.
@@ -44,6 +45,7 @@ PROFILE_DB_READ_PROJECTION = {
     "state": 1,
     "land_acres": 1,
     "preferred_language": 1,
+    "consent_accepted": 1,
     "consent_version": 1,
     "consent_at": 1,
     "created_at": 1,
@@ -68,12 +70,40 @@ PROFILE_MASKED_PROJECTION = {
     "phone_enc": 1,
 }
 
+PROFILE_NAME_PROJECTION = {
+    "_id": 1,
+    "owner_id": 1,
+    "full_name": 1,
+}
+
 
 def _validate_plaintext_phone(value: str) -> str:
     try:
         return normalize_phone(value)
     except CryptoError as exc:
         raise ValueError(str(exc)) from exc
+
+
+class MinimalProfileCreate(StrictBaseModel):
+    """Minimal consent-backed profile created automatically during customer signup."""
+
+    full_name: str = Field(..., min_length=2, max_length=100)
+    consent_accepted: bool = Field(default=True)
+    consent_version: str = Field(..., min_length=1, max_length=32)
+    consent_at: datetime = Field(default_factory=utc_now)
+    preferred_language: PreferredLanguage = Field(default=PreferredLanguage.EN)
+
+    @field_validator("consent_accepted")
+    @classmethod
+    def require_consent(cls, v: bool) -> bool:
+        if v is not True:
+            raise ValueError("consent_accepted must be True.")
+        return v
+
+    @field_validator("consent_at")
+    @classmethod
+    def validate_consent_at(cls, v: datetime) -> datetime:
+        return ensure_utc(v)
 
 
 class ProfileCreate(StrictBaseModel):
@@ -130,13 +160,14 @@ class ProfileInDB(StrictTimestampedModel):
     id: Optional[PyObjectId] = Field(default=None, alias="_id")
     owner_id: PyObjectId
     full_name: str = Field(..., min_length=2, max_length=100)
-    phone_enc: str = Field(..., min_length=4, max_length=512, pattern=r"^v[1-9][0-9]*:.+$")
-    phone_bidx: str = Field(..., min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
+    phone_enc: Optional[str] = Field(default=None, min_length=4, max_length=512, pattern=r"^v[1-9][0-9]*:.+$")
+    phone_bidx: Optional[str] = Field(default=None, min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
     village: Optional[str] = Field(default=None, min_length=1, max_length=100)
-    district: str = Field(..., min_length=2, max_length=100)
+    district: Optional[str] = Field(default=None, min_length=2, max_length=100)
     state: str = Field(default="Tamil Nadu", min_length=2, max_length=100)
     land_acres: Optional[ExactDecimal] = Field(default=None, gt=Decimal("0"), le=MAX_LAND_ACRES)
     preferred_language: PreferredLanguage = Field(default=PreferredLanguage.EN)
+    consent_accepted: bool = Field(default=True)
     consent_version: str = Field(..., min_length=1, max_length=32)
     consent_at: datetime = Field(default_factory=utc_now)
     deleted_at: Optional[datetime] = Field(default=None)
@@ -160,7 +191,7 @@ class ProfilePublicResponse(StrictBaseModel):
     full_name: str
     phone_masked: Optional[str] = Field(default=None, max_length=20)
     village: Optional[str] = None
-    district: str
+    district: Optional[str] = None
     state: str
     land_acres: Optional[ExactDecimal] = None
     preferred_language: PreferredLanguage
@@ -173,13 +204,14 @@ class ProfilePrivateResponse(StrictBaseModel):
     id: str = Field(..., min_length=24, max_length=24)
     owner_id: str = Field(..., min_length=24, max_length=24)
     full_name: str
-    phone: str
-    phone_masked: str
+    phone: Optional[str] = None
+    phone_masked: Optional[str] = None
     village: Optional[str] = None
-    district: str
+    district: Optional[str] = None
     state: str
     land_acres: Optional[ExactDecimal] = None
     preferred_language: PreferredLanguage
+    consent_accepted: bool = True
     consent_version: str
     consent_at: datetime
     created_at: datetime

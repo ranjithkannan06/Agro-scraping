@@ -1,8 +1,8 @@
 """
 Refresh Token Data Model and Strict Pydantic v2 Schemas (collection: refresh_tokens).
 
-Note: Schema definition only — no login/token-issuance/rotation logic in Phase 1.
 token_hash is NEVER exposed in any response model.
+family_id groups rotated refresh tokens so reuse triggers full-family revocation.
 user_agent is truncated to 256 characters.
 """
 from datetime import datetime
@@ -17,8 +17,21 @@ MAX_USER_AGENT_LENGTH = 256
 REFRESH_TOKEN_PUBLIC_PROJECTION = {
     "_id": 1,
     "user_id": 1,
+    "family_id": 1,
     "expires_at": 1,
     "revoked_at": 1,
+    "created_at": 1,
+    "user_agent": 1,
+}
+
+REFRESH_TOKEN_AUTH_PROJECTION = {
+    "_id": 1,
+    "user_id": 1,
+    "token_hash": 1,
+    "family_id": 1,
+    "expires_at": 1,
+    "revoked_at": 1,
+    "replaced_by": 1,
     "created_at": 1,
     "user_agent": 1,
 }
@@ -37,7 +50,8 @@ class RefreshTokenCreate(StrictBaseModel):
     """Creation schema for storing a hashed refresh token."""
 
     user_id: PyObjectId
-    token_hash: str = Field(..., min_length=32, max_length=128)
+    token_hash: str = Field(..., min_length=64, max_length=128)
+    family_id: str = Field(..., min_length=16, max_length=128)
     expires_at: datetime
     user_agent: Optional[str] = Field(default=None)
 
@@ -57,7 +71,8 @@ class RefreshTokenInDB(StrictBaseModel):
 
     id: Optional[PyObjectId] = Field(default=None, alias="_id")
     user_id: PyObjectId
-    token_hash: str = Field(..., min_length=32, max_length=128)
+    token_hash: str = Field(..., min_length=64, max_length=128)
+    family_id: str = Field(..., min_length=16, max_length=128)
     expires_at: datetime
     revoked_at: Optional[datetime] = Field(default=None)
     replaced_by: Optional[str] = Field(default=None, max_length=128)
@@ -85,6 +100,7 @@ class RefreshTokenPublicResponse(StrictBaseModel):
 
     id: str = Field(..., min_length=24, max_length=24)
     user_id: str = Field(..., min_length=24, max_length=24)
+    family_id: str = Field(..., min_length=16, max_length=128)
     expires_at: datetime
     revoked_at: Optional[datetime] = None
     created_at: datetime

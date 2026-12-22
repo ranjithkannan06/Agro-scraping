@@ -3,10 +3,10 @@ User Data Model and Strict Pydantic v2 Schemas (collection: users).
 
 Security guarantees:
 - email is always trimmed and lowercased.
-- password_hash is stored as a field only (no hashing logic in Phase 1).
+- password_hash is stored as a field only in UserInDB (optional for pending invited admins).
+- token_version enables immediate revocation of issued access tokens on password/role changes.
 - Public, Private, and Admin response models NEVER expose password_hash.
 - AdminUserView exposes masked email and masked phone values only.
-- Explicit MongoDB projections ensure password_hash is never fetched for views.
 """
 from datetime import datetime
 from enum import Enum
@@ -47,6 +47,7 @@ USER_PRIVATE_PROJECTION = {
     "is_active": 1,
     "email_verified": 1,
     "locked_until": 1,
+    "token_version": 1,
     "created_at": 1,
     "updated_at": 1,
 }
@@ -73,6 +74,7 @@ USER_AUTH_PROJECTION = {
     "email_verified": 1,
     "failed_login_count": 1,
     "locked_until": 1,
+    "token_version": 1,
     "created_at": 1,
     "updated_at": 1,
     "deleted_at": 1,
@@ -80,7 +82,7 @@ USER_AUTH_PROJECTION = {
 
 
 class UserCreate(StrictBaseModel):
-    """Internal creation schema (role always defaults to customer; no hashing logic here)."""
+    """Internal creation schema (role defaults to customer)."""
 
     email: str = Field(..., min_length=5, max_length=254)
     password_hash: str = Field(..., min_length=1, max_length=255)
@@ -97,12 +99,13 @@ class UserInDB(StrictTimestampedModel):
 
     id: Optional[PyObjectId] = Field(default=None, alias="_id")
     email: str = Field(..., min_length=5, max_length=254)
-    password_hash: str = Field(..., min_length=1, max_length=255)
+    password_hash: Optional[str] = Field(default=None, min_length=1, max_length=255)
     role: UserRole = Field(default=UserRole.CUSTOMER)
     is_active: bool = Field(default=True)
     email_verified: bool = Field(default=False)
     failed_login_count: int = Field(default=0, ge=0, le=1000)
     locked_until: Optional[datetime] = Field(default=None)
+    token_version: int = Field(default=0, ge=0)
     deleted_at: Optional[datetime] = Field(default=None)
 
     @field_validator("email", mode="before")
@@ -136,6 +139,7 @@ class UserPrivateResponse(StrictBaseModel):
     is_active: bool
     email_verified: bool
     locked_until: Optional[datetime] = None
+    token_version: int = Field(default=0, ge=0)
     created_at: datetime
     updated_at: datetime
 

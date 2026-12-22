@@ -1,29 +1,9 @@
 """
-Database Index Initialization for HarvestHub New Dashboard (Phase 1).
+Database Index Initialization for HarvestHub New Dashboard (Phase 1 + Phase 2).
 
 All indexes are idempotent and non-destructive:
 - Never drops databases, collections, documents, or existing indexes.
 - Re-running create_indexes() safely verifies existing index definitions.
-
-Index -> Query Mapping:
-- users.email (unique)
-    Enforces unique lowercased emails and serves UserRepository.find_by_email / login lookup.
-- profiles.owner_id (unique)
-    Enforces 1:1 user-to-profile isolation and serves ProfileRepository.get_my_profile.
-- sales (owner_id, sale_date desc)
-    Serves a customer's chronological sales history list sorted newest-first without collection scan.
-- sales (owner_id, commodity_name, sale_date)
-    Serves a customer's per-commodity sales filtering and date-range aggregation.
-- refresh_tokens.token_hash (unique)
-    Prevents duplicate stored token hashes and serves O(log n) token lookup/rotation.
-- refresh_tokens.expires_at (TTL, expireAfterSeconds=0)
-    Automatically purges expired refresh tokens via MongoDB's background TTL monitor.
-- audit_logs (actor_id, created_at desc)
-    Serves investigations/queries for all actions performed by a given actor, newest-first.
-- audit_logs (action, created_at desc)
-    Serves compliance filtering by action code (e.g., LOGIN_FAILED, SALE_DELETED), newest-first.
-- market_prices (commodity_name, district, market_name, date_scraped desc)
-    Serves PublicPriceRepository.get_latest_price and list_history directly from the index.
 """
 import logging
 from typing import Any, Dict, List
@@ -39,6 +19,12 @@ INDEX_DEFINITIONS: Dict[str, List[IndexModel]] = {
             [("email", ASCENDING)],
             unique=True,
             name="idx_users_email_unique",
+        ),
+        IndexModel(
+            [("role", ASCENDING)],
+            unique=True,
+            partialFilterExpression={"role": "super_admin"},
+            name="idx_users_single_super_admin_unique",
         ),
     ],
     "profiles": [
@@ -69,6 +55,46 @@ INDEX_DEFINITIONS: Dict[str, List[IndexModel]] = {
             expireAfterSeconds=0,
             name="idx_refresh_tokens_expires_at_ttl",
         ),
+        IndexModel(
+            [("family_id", ASCENDING)],
+            name="idx_refresh_tokens_family_id",
+        ),
+        IndexModel(
+            [("user_id", ASCENDING), ("revoked_at", ASCENDING)],
+            name="idx_refresh_tokens_user_revoked",
+        ),
+    ],
+    "email_verification_tokens": [
+        IndexModel(
+            [("token_hash", ASCENDING)],
+            unique=True,
+            name="idx_email_verification_token_hash_unique",
+        ),
+        IndexModel(
+            [("expires_at", ASCENDING)],
+            expireAfterSeconds=0,
+            name="idx_email_verification_expires_at_ttl",
+        ),
+        IndexModel(
+            [("user_id", ASCENDING), ("used_at", ASCENDING)],
+            name="idx_email_verification_user_used",
+        ),
+    ],
+    "password_reset_tokens": [
+        IndexModel(
+            [("token_hash", ASCENDING)],
+            unique=True,
+            name="idx_password_reset_token_hash_unique",
+        ),
+        IndexModel(
+            [("expires_at", ASCENDING)],
+            expireAfterSeconds=0,
+            name="idx_password_reset_expires_at_ttl",
+        ),
+        IndexModel(
+            [("user_id", ASCENDING), ("purpose", ASCENDING), ("used_at", ASCENDING)],
+            name="idx_password_reset_user_purpose_used",
+        ),
     ],
     "audit_logs": [
         IndexModel(
@@ -96,11 +122,11 @@ INDEX_DEFINITIONS: Dict[str, List[IndexModel]] = {
 
 async def create_indexes(db: AsyncIOMotorDatabase) -> Dict[str, Any]:
     """
-    Idempotently ensure all Phase 1 indexes across managed collections.
+    Idempotently ensure all Phase 1 + Phase 2 indexes across managed collections.
     Never drops collections or existing data.
     """
     results: Dict[str, Any] = {}
-    logger.info("Verifying and ensuring Phase 1 database indexes...")
+    logger.info("Verifying and ensuring database indexes...")
 
     for collection_name, indexes in INDEX_DEFINITIONS.items():
         try:

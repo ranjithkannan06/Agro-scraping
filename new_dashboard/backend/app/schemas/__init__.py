@@ -1,5 +1,5 @@
 """
-Schemas Package for HarvestHub New Dashboard (Phase 1).
+Schemas Package for HarvestHub New Dashboard (Phase 1 + Phase 2).
 Exports strict Pydantic v2 models, enums, projections, and BSON conversion helpers.
 """
 from app.schemas.common import (
@@ -35,6 +35,7 @@ from app.schemas.user import (
 )
 from app.schemas.profile import (
     PreferredLanguage,
+    MinimalProfileCreate,
     ProfileCreate,
     ProfileUpdate,
     ProfileInDB,
@@ -43,6 +44,7 @@ from app.schemas.profile import (
     PROFILE_DB_READ_PROJECTION,
     PROFILE_PUBLIC_PROJECTION,
     PROFILE_MASKED_PROJECTION,
+    PROFILE_NAME_PROJECTION,
 )
 from app.schemas.sale import (
     SaleUnit,
@@ -64,6 +66,31 @@ from app.schemas.refresh_token import (
     RefreshTokenInDB,
     RefreshTokenPublicResponse,
     REFRESH_TOKEN_PUBLIC_PROJECTION,
+    REFRESH_TOKEN_AUTH_PROJECTION,
+)
+from app.schemas.auth_token import (
+    PasswordTokenPurpose,
+    EmailVerificationTokenCreate,
+    EmailVerificationTokenInDB,
+    PasswordResetTokenCreate,
+    PasswordResetTokenInDB,
+    EMAIL_VERIFICATION_PROJECTION,
+    PASSWORD_RESET_PROJECTION,
+)
+from app.schemas.auth import (
+    SignupRequest,
+    VerifyEmailRequest,
+    LoginRequest,
+    RefreshRequest,
+    LogoutRequest,
+    ForgotPasswordRequest,
+    ResetPasswordRequest,
+    ChangePasswordRequest,
+    AdminInviteRequest,
+    AuthMessageResponse,
+    AuthMeResponse,
+    TokenBundleResponse,
+    AdminActionResponse,
 )
 from app.schemas.audit_log import (
     AuditLogCreate,
@@ -113,6 +140,7 @@ __all__ = [
     "USER_AUTH_PROJECTION",
     # Profiles
     "PreferredLanguage",
+    "MinimalProfileCreate",
     "ProfileCreate",
     "ProfileUpdate",
     "ProfileInDB",
@@ -121,6 +149,7 @@ __all__ = [
     "PROFILE_DB_READ_PROJECTION",
     "PROFILE_PUBLIC_PROJECTION",
     "PROFILE_MASKED_PROJECTION",
+    "PROFILE_NAME_PROJECTION",
     # Sales
     "SaleUnit",
     "PriceSource",
@@ -140,6 +169,29 @@ __all__ = [
     "RefreshTokenInDB",
     "RefreshTokenPublicResponse",
     "REFRESH_TOKEN_PUBLIC_PROJECTION",
+    "REFRESH_TOKEN_AUTH_PROJECTION",
+    # Auth One-Time Tokens
+    "PasswordTokenPurpose",
+    "EmailVerificationTokenCreate",
+    "EmailVerificationTokenInDB",
+    "PasswordResetTokenCreate",
+    "PasswordResetTokenInDB",
+    "EMAIL_VERIFICATION_PROJECTION",
+    "PASSWORD_RESET_PROJECTION",
+    # Auth DTOs
+    "SignupRequest",
+    "VerifyEmailRequest",
+    "LoginRequest",
+    "RefreshRequest",
+    "LogoutRequest",
+    "ForgotPasswordRequest",
+    "ResetPasswordRequest",
+    "ChangePasswordRequest",
+    "AdminInviteRequest",
+    "AuthMessageResponse",
+    "AuthMeResponse",
+    "TokenBundleResponse",
+    "AdminActionResponse",
     # Audit Logs
     "AuditLogCreate",
     "AuditLogInDB",
