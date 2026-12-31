@@ -1,15 +1,19 @@
 import os
 import asyncio
 import logging
+import signal
 import sys
 import time
 from datetime import datetime
 
+from config.constants import PROJECT_ROOT
+
 # Load environment variables from project root .env file
 try:
     from dotenv import load_dotenv
-    dotenv_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".env"))
-    load_dotenv(dotenv_path)
+    dotenv_path = PROJECT_ROOT / ".env"
+    if os.getenv("HARVEST_COPY_ONLY") != "1":
+        load_dotenv(dotenv_path)
 except ImportError:
     pass
 
@@ -17,13 +21,11 @@ except ImportError:
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
 
-from apscheduler.schedulers.asyncio import AsyncIOScheduler
-
 from typing import List
 
 from analytics.analytics import AnalyticsEngine
 from analytics.reports import write_report
-from config.settings import PipelineSettings
+from config.settings import PipelineSettings, scraper_interval
 from dashboard.dashboard_generator import DashboardDatasetGenerator
 from database.mongodb import MongoPriceRepository
 from exporters.csv_exporter import CsvExporter
@@ -36,7 +38,7 @@ from parser.collector import VayalCollector
 from sheets.google_sheets import GoogleSheetsSynchronizer
 from transformer.normalizer import CommodityTransformer
 from utils.resource_metrics import ResourceSampler
-from validator.deduplicator import DeduplicationEngine
+from models.statistics import DeduplicationReport
 from validator.validator import CommodityValidator
 
 # ---------------------------------------------------------------------------
@@ -62,7 +64,6 @@ async def run_pipeline(force: bool = False) -> dict:
     pipeline_logger = configure_logging(settings.log_root)
     resources = ResourceSampler()
     start_time = time.perf_counter()
-    error_count = 0
     repository = MongoPriceRepository(settings.mongodb_url, settings.database_name, pipeline_logger)
 
     try:
@@ -78,87 +79,84 @@ async def run_pipeline(force: bool = False) -> dict:
         transformer = CommodityTransformer()
         notifier = BackendNotifier(settings.backend_internal_url, pipeline_logger)
 
-        sheets_buffer: List[CommodityRecord] = []
-        last_sheets_sync_time = time.time()
-        incremental_upserted = 0
+        saved = {}
+        inserted, updated, unchanged = [], [], []
+        buffer: List[RawCommodity] = []
+        batch_size = 200
 
-        async def _stream_batch_persistence(raw_batch: List[RawCommodity]):
-            nonlocal sheets_buffer, last_sheets_sync_time, incremental_upserted
-            if not raw_batch:
-                return
-            valid_b, _ = validator.validate(raw_batch)
-            if not valid_b:
-                return
-            transformed_b = transformer.transform(valid_b)
-            if not transformed_b:
-                return
+        async def persist(records: List[CommodityRecord]):
+            for start in range(0, len(records), batch_size):
+                batch = records[start:start + batch_size]
+                result = await repository.bulk_upsert(batch, retries=settings.retry_attempts)
+                saved.update((r.key, r) for r in batch)
+                inserted.extend(result.inserted)
+                updated.extend(result.updated)
+                unchanged.extend(result.unchanged)
+                # Do not notify for metadata repairs, repeated observations or failed writes.
+                changed_prices = result.inserted + result.price_changes
+                if changed_prices:
+                    await notifier.publish(changed_prices)
 
-            try:
-                upserted = await repository.bulk_upsert(transformed_b, retries=settings.retry_attempts)
-                incremental_upserted += upserted
-                sys.stdout.write(f"  [STORAGE] 💾 Persisted {len(transformed_b)} records to MongoDB (Live update for localhost:8000)\n")
-                sys.stdout.flush()
-                await notifier.publish(transformed_b)
-            except Exception as e:
-                pipeline_logger.warning("Streaming MongoDB upsert error: %s", e)
-
-            sheets_buffer.extend(transformed_b)
-            # Sync to Google Sheets when batch is >= 100 records or > 90 seconds elapsed
-            if len(sheets_buffer) >= 100 or (time.time() - last_sheets_sync_time > 90):
-                to_sync = sheets_buffer[:]
-                sheets_buffer.clear()
-                last_sheets_sync_time = time.time()
-                try:
-                    sys.stdout.write(f"  [STORAGE] 📊 Syncing {len(to_sync)} records to Google Sheets...\n")
-                    sys.stdout.flush()
-                    res = sheets_sync.sync(to_sync)
-                    sys.stdout.write(f"  [STORAGE] ✓ Google Sheets updated: {res}\n")
-                    sys.stdout.flush()
-                except Exception as e:
-                    pipeline_logger.warning("Streaming Google Sheets sync error: %s", e)
+        async def stream(raw_batch: List[RawCommodity]):
+            buffer.extend(raw_batch)
+            if len(buffer) < batch_size:
+                return
+            valid, _ = validator.validate(buffer)
+            buffer.clear()
+            fresh = {}
+            for record in transformer.transform(valid):
+                if record.key not in saved:
+                    fresh.setdefault(record.key, record)
+            await persist(list(fresh.values()))
 
         raw_records = await VayalCollector(settings.source_url, settings.concurrent_tabs).collect(
-            force=force,
-            on_batch=_stream_batch_persistence,
+            force=force, on_batch=stream,
         )
-        pipeline_logger.info(
-            "Collector completed",
-            extra={"extra_data": {"records": len(raw_records), **resources.delta()}},
-        )
-
         valid_raw, validation_report = validator.validate(raw_records)
-        write_report(settings.output_root / "reports" / "validation_report.json", validation_report)
-        pipeline_logger.info(
-            "Validation completed",
-            extra={"extra_data": {"valid": len(valid_raw), "invalid": validation_report.invalid, **resources.delta()}},
+        reports = settings.output_root / "reports"
+        write_report(reports / "validation_report.json", validation_report)
+        write_report(reports / "failed_records.json", [issue.record for issue in validation_report.issues])
+
+        # The collector also returns the complete input. Flush the tail and recover any
+        # callback that failed, without writing or even querying successful batches again.
+        unique = {}
+        for record in transformer.transform(valid_raw):
+            unique.setdefault(record.key, record)
+        await persist([r for key, r in unique.items() if key not in saved])
+        transformed = list(saved.values())
+        if not transformed:
+            raise RuntimeError("No valid prices collected. Check source tables and validation report.")
+
+        duplicate_report = DeduplicationReport(
+            total=len(transformed), new=len(inserted), duplicate=len(unchanged),
+            duplicates=[r.to_dict() for r in unchanged],
         )
-
-        transformed = transformer.transform(valid_raw)
-        write_report(settings.output_root / "reports" / "failed_records.json", [
-            issue.record for issue in validation_report.issues
-        ])
-
-        deduplicator = DeduplicationEngine(repository)
-        new_records, duplicate_report = await deduplicator.filter_new(transformed)
-        write_report(settings.output_root / "reports" / "duplicates.json", duplicate_report)
-        pipeline_logger.info(
-            "Deduplication completed",
-            extra={"extra_data": {"new": len(new_records), "duplicate": duplicate_report.duplicate, **resources.delta()}},
-        )
-
+        write_report(reports / "duplicates.json", duplicate_report)
         deltas = {
-            "new": len(new_records),
-            "duplicate": duplicate_report.duplicate,
-            "updated": 0,
+            "new": len(inserted), "updated": len(updated), "duplicate": len(unchanged),
+            "input_duplicates": validation_report.duplicate + len(valid_raw) - len(unique),
             "invalid": validation_report.invalid,
         }
+        warnings = []
+        minimum = max(1, int(os.getenv("SCRAPER_MIN_RECORDS", "1")))
+        if len(transformed) < minimum:
+            warnings.append(f"Only {len(transformed)} records collected; configured minimum is {minimum}.")
         analytics = AnalyticsEngine().generate(transformed, deltas)
+        if not analytics["totals"]["today_records"]:
+            warnings.append("No prices dated today in India. Check source freshness.")
+        for warning in warnings:
+            pipeline_logger.warning(warning)
+
+        # One reconciliation per run repairs a previous Sheets outage even when
+        # nothing changed in MongoDB. The sheet adapter writes only changed rows.
+        sheets_result = await asyncio.to_thread(sheets_sync.sync, transformed)
+        sheets_ok = sheets_result.get("status") == "SUCCESS"
         analytics["execution"] = {
             "duration_seconds": round(time.perf_counter() - start_time, 2),
-            "error_count": error_count,
+            "warnings": warnings, "sheets_status": sheets_result.get("status"),
             **resources.delta(),
         }
-        write_report(settings.output_root / "reports" / "analytics.json", analytics)
+        write_report(reports / "analytics.json", analytics)
 
         CsvExporter().export(transformed, settings.output_root / "csv" / "scraped_data.csv")
         ExcelExporter().export(transformed, settings.output_root / "excel" / "scraped_data.xlsx")
@@ -172,38 +170,19 @@ async def run_pipeline(force: bool = False) -> dict:
         )
         pipeline_logger.info("Dashboard datasets completed", extra={"extra_data": resources.delta()})
 
-        # Final sync check — ensure full transformed set is completely reconciled
-        sys.stdout.write(f"\n[STORAGE] 💾 Ensuring all {len(transformed)} records reconciled in MongoDB...\n")
-        sys.stdout.flush()
-        loaded_count = await repository.bulk_upsert(transformed, retries=settings.retry_attempts)
-        sys.stdout.write(f"[STORAGE] ✓ MongoDB reconciled: {loaded_count} records upserted.\n")
-        sys.stdout.flush()
-
-        sys.stdout.write(f"[STORAGE] 📊 Reconciling Google Sheets with full dataset...\n")
-        sys.stdout.flush()
-        sheets_result = sheets_sync.sync(transformed)
-        sys.stdout.write(f"[STORAGE] ✓ Google Sheets reconciled: {sheets_result}\n\n")
-        sys.stdout.flush()
-
-        await notifier.publish(new_records)
-
-        duration = round(time.perf_counter() - start_time, 2)
-        sheets_ok = isinstance(sheets_result, dict) and sheets_result.get("status") == "SUCCESS"
         summary = {
-            "raw": len(raw_records),
-            "valid": len(valid_raw),
-            "new": len(new_records),
-            "loaded": loaded_count,
-            "sheets": sheets_result,
-            "duration_seconds": duration,
-            "status": "SUCCESS" if sheets_ok else "PARTIAL_SUCCESS",
+            "raw": len(raw_records), "valid": len(valid_raw), **deltas,
+            "loaded": len(inserted) + len(updated),
+            "sheets": sheets_result, "warnings": warnings,
+            "duration_seconds": round(time.perf_counter() - start_time, 2),
+            "status": "SUCCESS" if sheets_ok and not warnings else "PARTIAL_SUCCESS",
         }
+        duration = summary["duration_seconds"]
         pipeline_logger.info("[SYNC] Pipeline finished | Duration: %ss | Status: %s | Summary: %s", duration, summary["status"], summary)
         return summary
 
 
     except Exception:
-        error_count += 1
         pipeline_logger.exception("Pipeline failed")
         raise
     finally:
@@ -224,52 +203,41 @@ async def scheduled_job(force: bool = False) -> None:
         logger.error("Scheduled job failed: %s", exc)
 
 
-import signal
+SCRAPER_PID_FILE = PROJECT_ROOT / ".scraper.pid"
 
-SCRAPER_PID_FILE = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".scraper.pid"))
+
+_lock_handle = None
 
 
 def acquire_pid_lock() -> bool:
-    """Safely acquire process lock, verifying whether the existing PID is truly active."""
+    """Use an OS lock released on crash. Never unlink a different worker's file."""
+    global _lock_handle
+    if _lock_handle is not None:
+        return False
+    handle = open(SCRAPER_PID_FILE, "a+")
     try:
-        if os.path.exists(SCRAPER_PID_FILE):
-            with open(SCRAPER_PID_FILE, "r") as f:
-                content = f.read().strip()
-                if content.isdigit():
-                    pid = int(content)
-                    if pid != os.getpid():
-                        if sys.platform != "win32":
-                            try:
-                                os.kill(pid, 0)
-                                cmdline_path = f"/proc/{pid}/cmdline"
-                                if os.path.exists(cmdline_path):
-                                    with open(cmdline_path, "r", errors="ignore") as pf:
-                                        cmd = pf.read()
-                                        if "scraper/src/main.py" in cmd:
-                                            return False
-                            except OSError:
-                                pass
-                        else:
-                            try:
-                                import subprocess
-                                out = subprocess.check_output(f'tasklist /FI "PID eq {pid}"', shell=True).decode()
-                                if str(pid) in out:
-                                    return False
-                            except Exception:
-                                pass
-        with open(SCRAPER_PID_FILE, "w") as f:
-            f.write(str(os.getpid()))
+        handle.seek(0)
+        if sys.platform == "win32":
+            import msvcrt
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        handle.truncate(0)
+        handle.write(str(os.getpid()))
+        handle.flush()
+        _lock_handle = handle
         return True
-    except Exception:
-        return True
+    except OSError:
+        handle.close()
+        return False
 
 
 def release_pid_lock() -> None:
-    try:
-        if os.path.exists(SCRAPER_PID_FILE):
-            os.remove(SCRAPER_PID_FILE)
-    except Exception:
-        pass
+    global _lock_handle
+    if _lock_handle is not None:
+        _lock_handle.close()
+        _lock_handle = None
 
 
 def _setup_signal_handlers():
@@ -285,17 +253,20 @@ def _setup_signal_handlers():
 
 
 async def run_continuous_loop(force: bool = False, interval_minutes: int = 15) -> None:
-    """Continuous autonomous scraping loop with live heartbeat status in terminal."""
+    """Run one collection immediately, then use the configured delay or a queued request."""
     if not acquire_pid_lock():
         logger.warning("[SAFETY] Another scraper process is already active. Exiting duplicate worker.")
         sys.stdout.write("[SAFETY] Another scraper process is already active. Exiting duplicate worker.\n")
         sys.stdout.flush()
         return
 
-    _setup_signal_handlers()
-    settings = PipelineSettings.from_env()
-
+    from motor.motor_asyncio import AsyncIOMotorClient
+    client = None
     try:
+        _setup_signal_handlers()
+        settings = PipelineSettings.from_env()
+        client = AsyncIOMotorClient(settings.mongodb_url, serverSelectionTimeoutMS=3000)
+        requests = client[settings.database_name]["scraper_requests"]
         cycle = 0
         while True:
             cycle += 1
@@ -305,8 +276,17 @@ async def run_continuous_loop(force: bool = False, interval_minutes: int = 15) -
             sys.stdout.write(f"{'='*70}\n\n")
             sys.stdout.flush()
 
+            # A pending request before startup is covered by the first scheduled cycle.
+            # Acknowledge only the version we saw so a newer click survives that cycle.
+            pending = None
+            try:
+                pending = await requests.find_one({"_id": "manual"})
+            except Exception as exc:
+                logger.warning("Unable to check sync queue before scheduled collection: %s", exc)
             try:
                 summary = await run_pipeline(force=(force and cycle == 1))
+                if pending:
+                    await requests.delete_one({"_id": "manual", "requested_at": pending.get("requested_at")})
                 sys.stdout.write(f"\n[CYCLE #{cycle} COMPLETE] ✓ Finished at {datetime.now().strftime('%H:%M:%S')}.\n")
                 sys.stdout.write(f"  Summary: {summary}\n\n")
                 sys.stdout.flush()
@@ -315,37 +295,22 @@ async def run_continuous_loop(force: bool = False, interval_minutes: int = 15) -
                 sys.stdout.write(f"\n[CYCLE #{cycle} NOTICE] Completed with notice: {exc}\n\n")
                 sys.stdout.flush()
 
-            # Standby countdown with live heartbeat every 30 seconds
-            total_wait = max(60, int(interval_minutes * 60))
-            standby_start = time.time()
-
-            while True:
-                elapsed = time.time() - standby_start
-                remaining = total_wait - elapsed
-                if remaining <= 0:
-                    break
-
-                # Query database count for heartbeat
-                db_count_str = "..."
+            deadline = time.monotonic() + max(60, interval_minutes * 60)
+            query = {"_id": "manual"}
+            if pending:
+                # Do not busy-loop on the same failed job. Retry it on the next schedule.
+                query["requested_at"] = {"$ne": pending.get("requested_at")}
+            while time.monotonic() < deadline:
                 try:
-                    from pymongo import MongoClient
-                    _c = MongoClient(settings.mongodb_url, serverSelectionTimeoutMS=800)
-                    _cnt = _c[settings.database_name]["market_prices"].count_documents({})
-                    db_count_str = f"{_cnt:,} records"
-                    _c.close()
-                except Exception:
-                    pass
-
-                rem_mins = int(remaining // 60)
-                rem_secs = int(remaining % 60)
-                sys.stdout.write(
-                    f"  [SCRAPER STANDBY] ⏳ Next cycle in {rem_mins}m {rem_secs:02d}s | MongoDB: {db_count_str} | Live API: http://localhost:8000\n"
-                )
-                sys.stdout.flush()
-                sleep_chunk = min(30, max(1, remaining))
-                await asyncio.sleep(sleep_chunk)
-
+                    if await requests.find_one(query):
+                        logger.info("Starting requested sync")
+                        break
+                except Exception as exc:
+                    logger.warning("Unable to check sync queue: %s", exc)
+                await asyncio.sleep(max(0, min(5, deadline - time.monotonic())))
     finally:
+        if client is not None:
+            client.close()
         release_pid_lock()
 
 
@@ -360,10 +325,10 @@ async def main_scheduler(force: bool = False, interval_minutes: int = 15) -> Non
 if __name__ == "__main__":
     import argparse
 
-    default_interval = int(os.getenv("SCRAPE_INTERVAL_MINUTES", "15"))
+    default_interval = scraper_interval()
 
     parser = argparse.ArgumentParser(description="HarvestHub Scraper")
-    parser.add_argument("--force", action="store_true", help="Force scrape all records, bypassing dedup")
+    parser.add_argument("--force", action="store_true", help="Force collection; unchanged prices are still skipped")
     parser.add_argument(
         "--once",
         action="store_true",
@@ -382,6 +347,8 @@ if __name__ == "__main__":
 
     try:
         if args.once:
+            if not acquire_pid_lock():
+                raise RuntimeError("Another scraper is active")
             # GitHub Actions / one-shot mode: run once and exit with code 0 or 1
             asyncio.run(run_pipeline(force=args.force))
         else:

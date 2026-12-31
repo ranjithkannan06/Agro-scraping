@@ -14,6 +14,7 @@ class CsvExporter:
         "commodity",
         "district",
         "market",
+        "variety",
         "minimum_price",
         "maximum_price",
         "modal_price",

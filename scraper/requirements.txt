@@ -2,7 +2,6 @@ playwright==1.49.0
 
 motor>=3.6.0
 pymongo>=4.9.0
-APScheduler>=3.10.4
 python-dotenv>=1.0.1
 aiohttp>=3.10.0
 gspread>=6.0.0

@@ -16,11 +16,12 @@ except ImportError:  # pragma: no cover
     _PSUTIL_AVAILABLE = False
 
 from playwright.async_api import async_playwright
+from config.constants import PROJECT_ROOT
 
 try:
     from dotenv import load_dotenv
 
-    dotenv_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", ".env"))
+    dotenv_path = PROJECT_ROOT / ".env"
     load_dotenv(dotenv_path)
 except ImportError:
     pass

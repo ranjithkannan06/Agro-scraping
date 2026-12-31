@@ -23,7 +23,10 @@ class BackendNotifier:
         if not payload["items"]:
             return
 
-        _secret = os.environ.get("INTERNAL_API_SECRET", "harvesthub_internal_secret_key_2026")
+        _secret = os.environ.get("INTERNAL_API_SECRET", "").strip()
+        if not _secret:
+            self.logger.warning("Notifications disabled: INTERNAL_API_SECRET is not configured.")
+            return
         _headers = {"X-Internal-Token": _secret}
 
         async with aiohttp.ClientSession(timeout=ClientTimeout(total=10)) as session:

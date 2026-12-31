@@ -20,6 +20,23 @@ from config.constants import (
 )
 
 
+def mongo_url() -> str:
+    raw_mongo_url = os.getenv("MONGODB_URL", "mongodb://127.0.0.1:27017")
+    if not raw_mongo_url or not raw_mongo_url.strip():
+        raise ValueError(
+            "MONGODB_URL is empty. Set the MONGODB_URL environment variable "
+            "(or GitHub Actions secret) to a valid MongoDB connection string."
+        )
+    if not os.path.exists("/.dockerenv") and "mongodb://mongodb:" in raw_mongo_url:
+        raw_mongo_url = raw_mongo_url.replace("mongodb://mongodb:", "mongodb://127.0.0.1:")
+    return raw_mongo_url
+
+
+def scraper_interval() -> int:
+    raw = os.getenv("SCRAPE_INTERVAL_MINUTES") or os.getenv("SCRAPER_INTERVAL_MINUTES") or "15"
+    return max(1, int(raw))
+
+
 @dataclass(frozen=True)
 class ValidValueConfig:
     commodities: Set[str] = field(default_factory=set)
@@ -44,15 +61,7 @@ class PipelineSettings:
 
     @classmethod
     def from_env(cls) -> "PipelineSettings":
-        raw_mongo_url = os.getenv("MONGODB_URL", "mongodb://127.0.0.1:27017")
-        if not raw_mongo_url or not raw_mongo_url.strip():
-            raise ValueError(
-                "MONGODB_URL is empty. Set the MONGODB_URL environment variable "
-                "(or GitHub Actions secret) to a valid MongoDB connection string."
-            )
-        if not os.path.exists("/.dockerenv") and "mongodb://mongodb:" in raw_mongo_url:
-            raw_mongo_url = raw_mongo_url.replace("mongodb://mongodb:", "mongodb://127.0.0.1:")
-
+        raw_mongo_url = mongo_url()
         output_root = Path(os.getenv("SCRAPER_OUTPUT_ROOT", str(DEFAULT_OUTPUT_ROOT)))
         for name in OUTPUT_SUBDIRECTORIES:
             (output_root / name).mkdir(parents=True, exist_ok=True)

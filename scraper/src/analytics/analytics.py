@@ -1,7 +1,7 @@
 """Build aggregate analytics from normalized pipeline output."""
 
 from collections import Counter
-from datetime import date
+from datetime import datetime, timedelta, timezone
 from statistics import mean
 from typing import Iterable, List
 
@@ -14,7 +14,7 @@ class AnalyticsEngine:
     def generate(self, records: Iterable[CommodityRecord], deltas: dict) -> dict:
         data = list(records)
         prices = [record.modal_price for record in data]
-        today = date.today().isoformat()
+        today = datetime.now(timezone(timedelta(hours=5, minutes=30))).date().isoformat()
         commodity_counts = Counter(record.commodity for record in data)
         district_counts = Counter(record.district for record in data)
 

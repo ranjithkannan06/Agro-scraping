@@ -22,7 +22,7 @@ class DashboardDatasetGenerator:
         market_summary = defaultdict(lambda: {"records": 0, "commodities": set(), "district": ""})
 
         for record in data:
-            latest_by_key.setdefault((record.commodity, record.district, record.market), record)
+            latest_by_key.setdefault((record.commodity, record.district, record.market, record.variety, record.unit), record)
             history[record.commodity].append(record.to_dict())
             commodity_summary[record.commodity]["records"] += 1
             commodity_summary[record.commodity]["markets"].add(record.market)
@@ -56,7 +56,7 @@ class DashboardDatasetGenerator:
     def _price_trends(records: List[CommodityRecord]) -> dict:
         trends = defaultdict(list)
         for record in records:
-            trends[f"{record.commodity}|{record.market}"].append(
+            trends[f"{record.commodity}|{record.district}|{record.market}|{record.variety}|{record.unit}"].append(
                 {"date": record.date, "price": record.modal_price}
             )
         return trends

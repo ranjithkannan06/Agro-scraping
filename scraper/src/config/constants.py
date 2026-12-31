@@ -3,7 +3,8 @@
 from pathlib import Path
 
 SCRAPER_ROOT = Path(__file__).resolve().parents[2]
-PROJECT_ROOT = SCRAPER_ROOT.parent
+# The Docker image copies scraper/src to /app/src and mounts credentials at /app.
+PROJECT_ROOT = SCRAPER_ROOT if SCRAPER_ROOT.parent == Path(SCRAPER_ROOT.anchor) else SCRAPER_ROOT.parent
 
 DEFAULT_SOURCE_URL = "https://vayalagro.com/market-price"
 DEFAULT_BACKEND_URL = "http://127.0.0.1:8000"
