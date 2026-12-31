@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Farmer's Hub - Market Price Dashboard</title>
+    <title>HarvestHub - Market Price Dashboard</title>
     <!-- Tailwind CSS -->
     <script src="https://cdn.tailwindcss.com"></script>
     <!-- Chart.js -->
@@ -164,7 +164,7 @@
             <div class="flex items-center gap-3">
                 <div class="vayal-gradient w-11 h-11 flex items-center justify-center rounded-lg text-white font-extrabold text-lg leading-none shadow-md shadow-green-900/10">FH</div>
                 <div>
-                    <h1 class="text-xl font-extrabold tracking-tight text-[#2d2418] leading-none">Farmer's Hub</h1>
+                    <h1 class="text-xl font-extrabold tracking-tight text-[#2d2418] leading-none">HarvestHub</h1>
                     <span class="text-[11px] text-[#7a5a3a] font-bold uppercase tracking-wider">Daily mandi price board</span>
                 </div>
             </div>
@@ -197,7 +197,7 @@
             <div class="max-w-3xl">
                 <h2 class="text-2xl sm:text-3xl font-extrabold text-slate-900 mb-2">Live Agricultural Price Board</h2>
                 <p class="text-slate-500 text-sm leading-relaxed">
-                    <span id="descEn">Farmer's Hub connects you with absolute real-time flower and vegetable wholesale pricing from regional markets. Fully complete records are updated automatically by our background scraping agents. Use the tools below to trace historical trends.</span>
+                    <span id="descEn">HarvestHub connects you with absolute real-time flower and vegetable wholesale pricing from regional markets. Fully complete records are updated automatically by our background scraping agents. Use the tools below to trace historical trends.</span>
                     <span id="descTa" class="hidden">பார்மர்ஸ் ஹப் உங்களுக்கு பிராந்திய சந்தைகளின் மலர்கள் மற்றும் காய்கறி மொத்த விலையை உடனுக்குடன் வழங்குகிறது. எங்களின் பின்னணி ஸ்கிராப்பிங் முகவர்கள் மூலம் முழுமையான தரவுகள் தானாகவே புதுப்பிக்கப்படும்.</span>
                 </p>
             </div>
@@ -270,7 +270,7 @@
                     <button id="viewGridBtn" onclick="setView('grid')" class="px-3 py-1.5 rounded-md text-sm font-bold bg-white text-emerald-700 shadow-sm transition-all">Cards</button>
                     <button id="viewTableBtn" onclick="setView('table')" class="px-3 py-1.5 rounded-md text-sm font-bold text-slate-500 hover:text-slate-700 transition-all">Table</button>
                 </div>
-                <button id="syncBtn" onclick="loadLatestPrices()" class="text-sm font-semibold text-emerald-600 hover:text-emerald-700 flex items-center gap-1.5 transition-colors bg-white border border-slate-200 px-3 py-1.5 rounded-lg shadow-sm">
+                <button id="syncBtn" onclick="loadQuotes(displayMode)" class="text-sm font-semibold text-emerald-600 hover:text-emerald-700 flex items-center gap-1.5 transition-colors bg-white border border-slate-200 px-3 py-1.5 rounded-lg shadow-sm">
                     🔄 Sync Latest
                 </button>
             </div>
@@ -314,7 +314,7 @@
 
     <!-- Footer -->
     <footer class="bg-white border-t border-slate-100 py-6 mt-12 text-center text-xs text-slate-400 font-medium">
-        © 2026 Farmer's Hub. Dedicated to Premium Agriculture Automation.
+        © 2026 HarvestHub. Dedicated to Premium Agriculture Automation.
     </footer>
 
     <!-- History price Trend Modal -->
@@ -458,6 +458,7 @@
     </div>
 
     <!-- Script Section -->
+    <script src="./market.js"></script>
     <script>
         const isFileProtocol = window.location.protocol === 'file:' || window.location.origin === 'null' || !window.location.host;
         const API_BASE = isFileProtocol ? 'http://127.0.0.1:8000/api' : `${window.location.origin}/api`;
@@ -665,7 +666,7 @@
 
         // Set default filter date to today
         const dateInput = document.getElementById('dateInput');
-        dateInput.value = new Date().toISOString().split('T')[0];
+        dateInput.value = marketToday();
 
         function showStatus(msg, isError = false) {
             const statusIndicator = document.getElementById('statusIndicator');
@@ -691,7 +692,9 @@
         }
 
         // --- DYNAMIC FILTERS LOOKUPS ---
-        async function updateCities() {
+        let cityGeneration = 0;
+        async function updateCities(selected = "") {
+            const generation = ++cityGeneration;
             const district = document.getElementById('districtInput').value;
             const cityInput = document.getElementById('cityInput');
             cityInput.innerHTML = currentLang === 'ta' ? '<option value="">எல்லா சந்தைகளும்</option>' : '<option value="">All Markets</option>';
@@ -702,6 +705,7 @@
                 const res = await fetch(`${API_BASE}/markets?district=${encodeURIComponent(district)}`, { cache: 'no-store' });
                 if (!res.ok) throw new Error();
                 const data = await res.json();
+                if (generation !== cityGeneration) return;
                 if (data.status === 'success' && data.data.length > 0) {
                     const cleanSet = new Set();
                     data.data.forEach(c => {
@@ -713,18 +717,15 @@
                         const opt = document.createElement('option');
                         opt.value = c; 
                         opt.textContent = currentLang === 'ta' ? getTamilText(c) : c;
+                        opt.selected = c === selected;
                         cityInput.appendChild(opt);
                     });
                     return;
                 }
                 throw new Error("No markets returned");
             } catch (err) {
-                console.warn("Could not load markets for district. Adding fallback.");
-                const fallbackMarket = district.toLowerCase().endsWith('city') ? district : `${district} City`;
-                const opt = document.createElement('option');
-                opt.value = fallbackMarket;
-                opt.textContent = currentLang === 'ta' ? `${getTamilText(district)} நகரம்` : fallbackMarket;
-                cityInput.appendChild(opt);
+                if (generation === cityGeneration)
+                    showStatus("No markets are available for this district.", true);
             }
         }
 
@@ -794,7 +795,7 @@
             } catch (err) {
                 console.error("Filter loading error:", err);
             }
-            await updateCities();
+            await updateCities(document.getElementById("cityInput").value);
         }
 
         // --- LOAD PRICES ---
@@ -840,67 +841,36 @@
             }
         }
 
-        async function loadLatestPrices() {
+        let displayMode = 'latest';
+        let activePriceRequest;
+        function loadLatestPrices() { return loadQuotes('latest'); }
+        function fetchFilteredPrices() { return loadQuotes('filtered'); }
+        async function loadQuotes(mode) {
+            displayMode = mode;
+            activePriceRequest?.abort();
+            const controller = new AbortController();
+            activePriceRequest = controller;
             showLoadingSkeleton();
             try {
-                // Fetch latest dynamic prices with cache-busting
-                const res = await fetch(`${API_BASE}/prices/latest`, { cache: 'no-store' });
-                if (!res.ok) {
-                    if (res.status === 404) {
-                        showStatus("No price files found in the database. Running your scraper first will seed local MongoDB.", true);
-                        allPrices = [];
-                        renderData(true);
-                        return;
-                    }
-                    throw new Error("HTTP error: " + res.status);
+                const params = new URLSearchParams();
+                for (const field of ['category','district','city','date']) {
+                    const value = document.getElementById(field + 'Input').value;
+                    if (value) params.set(field, value);
                 }
-                const data = await res.json();
-                if (data.status === 'success') {
-                    allPrices = data.data;
-                    renderData(true);
-                }
+                if (document.getElementById('latestFallbackToggle').checked)
+                    params.set('latest_fallback', 'true');
+                const endpoint = mode === 'latest' ? 'prices/latest' : 'prices?' + params;
+                const result = await fetchAllQuotes(API_BASE + '/' + endpoint, controller.signal);
+                if (controller.signal.aborted) return;
+                allPrices = result.data;
+                renderData(true);
+                if (result.effective_date && params.get('date') !== result.effective_date)
+                    showStatus('No quotes for ' + params.get('date') + '. Showing ' + result.effective_date + '.');
             } catch (err) {
-                showStatus("Unable to connect to the market prices server. Please try again shortly.", true);
+                if (controller.signal.aborted) return;
                 allPrices = [];
                 renderData(true);
-            }
-        }
-
-        async function fetchFilteredPrices() {
-            showLoadingSkeleton();
-            const category = document.getElementById('categoryInput').value;
-            const district = document.getElementById('districtInput').value;
-            const city = document.getElementById('cityInput').value;
-            const date = dateInput.value;
-            const allowFallback = document.getElementById('latestFallbackToggle').checked;
-            
-            let url = `${API_BASE}/prices?`;
-            if (category) url += `category=${encodeURIComponent(category)}&`;
-            if (district) url += `district=${encodeURIComponent(district)}&`;
-            if (city) url += `city=${encodeURIComponent(city)}&`;
-            if (date) url += `date=${encodeURIComponent(date)}&`;
-            if (allowFallback) url += `latest_fallback=true&`;
-
-            
-            try {
-                const res = await fetch(url, { cache: 'no-store' });
-                if (!res.ok) {
-                    if (res.status === 404) {
-                        allPrices = [];
-                        renderData(true);
-                        return;
-                    }
-                    throw new Error();
-                }
-                const data = await res.json();
-                if (data.status === 'success') {
-                    allPrices = data.data;
-                    renderData(true);
-                }
-            } catch (err) {
-                showStatus("Database query failed. Ensure backend API is active.", true);
-                allPrices = [];
-                renderData(true);
+                showStatus('Unable to retrieve all prices. Please try again.', true);
             }
         }
 
@@ -970,7 +940,6 @@
         }
 
         function renderData(resetPage = true) {
-            hideStatus();
             if (resetPage) currentPage = 1;
             
             const grid = document.getElementById('priceGrid');
@@ -1006,20 +975,20 @@
             const endIndex = startIndex + ITEMS_PER_PAGE;
             const pageData = allPrices.slice(startIndex, endIndex);
             
-            pageData.forEach(p => {
+            pageData.forEach((p, offset) => {
                 const cardId = `card-${Math.random().toString(36).substr(2, 9)}`;
                 const commId = `${cardId}-comm`;
                 const marketId = `${cardId}-market`;
                 const timeSpan = getRelativeTimeSpan(p.scraped_at || p.date_scraped);
 
                 const histBtnText = currentLang === 'ta' ? '📈 வரலாறு காண்க' : '📈 Price History';
-                const priceVal = p.price || p.price_modal;
+                const priceVal = p.price ?? p.price_modal;
 
-                const displayCommodity = currentLang === 'ta' ? getTamilText(p.commodity_name) : p.commodity_name;
-                const displayCategory = currentLang === 'ta' ? getTamilText(p.category || 'Unknown') : (p.category || 'Unknown');
-                const displayMarket = currentLang === 'ta' ? getTamilText(p.market_name) : p.market_name;
-                const displayDistrict = currentLang === 'ta' ? getTamilText(p.district || 'Tamilnadu') : (p.district || 'Tamilnadu');
-                const displayUnit = currentLang === 'ta' ? getTamilText(p.unit || 'Kg') : (p.unit || 'Kg');
+                const displayCommodity = escapeLabel(currentLang === 'ta' ? getTamilText(p.commodity_name) : p.commodity_name);
+                const displayCategory = escapeLabel(currentLang === 'ta' ? getTamilText(p.category || 'Unknown') : (p.category || 'Unknown'));
+                const displayMarket = escapeLabel(currentLang === 'ta' ? getTamilText(p.market_name) : p.market_name);
+                const displayDistrict = escapeLabel(currentLang === 'ta' ? getTamilText(p.district || 'Tamilnadu') : (p.district || 'Tamilnadu'));
+                const displayUnit = escapeLabel(currentLang === 'ta' ? getTamilText(p.unit || 'Kg') : (p.unit || 'Kg'));
                 const rateLabel = currentLang === 'ta' ? 'விலை:' : 'Rate:';
                 const unitLabel = currentLang === 'ta' ? 'அலகு:' : 'Unit:';
                 const dateLabel = currentLang === 'ta' ? 'தேதி:' : 'Date:';
@@ -1044,7 +1013,7 @@
                             <!-- Commodity Name -->
                             <div class="flex items-center gap-2.5 mb-3">
                                 <span class="text-2xl">🌿</span>
-                                <h4 id="${commId}" class="brand-font text-lg font-bold text-slate-900 leading-tight">${displayCommodity}</h4>
+                                <h4 id="${commId}" class="brand-font text-lg font-bold text-slate-900 leading-tight">${displayCommodity} ${escapeLabel(p.variety || "")}</h4>
                             </div>
                             
                             <!-- Market details -->
@@ -1067,7 +1036,7 @@
                                 <span>${dateLabel} <strong class="text-slate-600 font-semibold">${p.date_scraped}</strong></span>
                             </div>
                             
-                            <button onclick="openHistoryChart('${p.commodity_name.replace(/'/g, "\\'")}', '${(p.category || '').replace(/'/g, "\\'")}', '${p.market_name.replace(/'/g, "\\'")}', '${priceVal}')" 
+                            <button onclick="openHistoryChart(allPrices[${startIndex + offset}])"
                                     class="w-full py-2 bg-slate-50 hover:bg-slate-100 text-slate-600 border border-slate-200 font-semibold rounded-lg text-xs tracking-wide shadow-sm flex items-center justify-center gap-1 transition-colors">
                                 ${histBtnText}
                             </button>
@@ -1084,15 +1053,15 @@
                     tr.innerHTML = `
                         <td class="p-4">
                             <div class="flex items-center gap-2">
-                                <span>🌿</span> <span id="${commId}" class="font-bold text-slate-900">${displayCommodity}</span>
+                                <span>🌿</span> <span id="${commId}" class="font-bold text-slate-900">${displayCommodity} ${escapeLabel(p.variety || "")}</span>
                             </div>
                         </td>
                         <td class="p-4"><span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 uppercase tracking-wide border border-emerald-100">${displayCategory}</span></td>
                         <td class="p-4 text-xs font-semibold uppercase tracking-wider text-slate-500" id="${marketId}">${displayMarket} <br/><span class="text-[10px] text-slate-400">${displayDistrict}</span></td>
                         <td class="p-4 whitespace-nowrap"><span class="text-emerald-700 font-extrabold text-lg">₹${priceVal}</span><span class="text-xs text-slate-400">/${displayUnit}</span></td>
-                        <td class="p-4 whitespace-nowrap"><span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold border uppercase ${timeSpan.colorClass}" id="${cardId}-badge">${timeSpan.text}</span></td>
+                        <td class="p-4 whitespace-nowrap"><span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold border uppercase ${timeSpan.colorClass}" id="${cardId}-badge">${timeSpan.text}</span> ${escapeLabel(p.date_scraped)}</td>
                         <td class="p-4 text-center">
-                            <button onclick="openHistoryChart('${p.commodity_name.replace(/'/g, "\\'")}', '${(p.category || '').replace(/'/g, "\\'")}', '${p.market_name.replace(/'/g, "\\'")}', '${priceVal}')" class="px-3 py-1.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-600 rounded-lg text-xs font-bold transition-all shadow-sm">📈 ${currentLang === 'ta' ? 'வரலாறு' : 'History'}</button>
+                            <button onclick="openHistoryChart(allPrices[${startIndex + offset}])" class="px-3 py-1.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-600 rounded-lg text-xs font-bold transition-all shadow-sm">📈 ${currentLang === 'ta' ? 'வரலாறு' : 'History'}</button>
                         </td>
                     `;
                     tbody.appendChild(tr);
@@ -1181,9 +1150,9 @@
                             `Districts: ${dists.join(', ')}`
                         );
                         // Refresh display
-                        loadLatestPrices();
+                        loadQuotes(displayMode);
                         // Populate filter dates
-                        const today = new Date().toISOString().split('T')[0];
+                        const today = marketToday();
                         if (dateInput.value === today) {
                             populateFilters(today);
                         }
@@ -1321,7 +1290,12 @@
             updateChartDisplay();
         }
 
-        async function openHistoryChart(commName, cat, marketName, priceVal) {
+        let historyRequest;
+        async function openHistoryChart(quote) {
+            historyRequest?.abort();
+            const controller = new AbortController();
+            historyRequest = controller;
+            const {commodity_name: commName, category: cat, market_name: marketName, price: priceVal} = quote;
             document.getElementById('modalCommodityName').textContent = commName;
             document.getElementById('modalMarketName').textContent = marketName;
             document.getElementById('modalPrice').textContent = `₹${priceVal}`;
@@ -1336,15 +1310,13 @@
             document.getElementById('chartModal').classList.add('active');
             
             try {
-                // Fetch full price history (up to 500 records)
-                const res = await fetch(`${API_BASE}/prices?commodity=${encodeURIComponent(commName)}&city=${encodeURIComponent(marketName)}&page_size=500`, { cache: 'no-store' });
-                if (res.ok) {
-                    const data = await res.json();
-                    if (data.status === 'success' && data.data) {
-                        currentHistoryRawData = data.data;
-                    }
-                }
+                const query = new URLSearchParams({commodity: commName, city: marketName,
+                    district: quote.district, variety: quote.variety || '', unit: quote.unit || 'Kg', exact: 'true'});
+                const result = await fetchAllQuotes(API_BASE + '/prices?' + query, controller.signal);
+                if (controller.signal.aborted) return;
+                currentHistoryRawData = result.data;
             } catch (err) {
+                if (controller.signal.aborted) return;
                 console.error("Failed to load timeline chart points: ", err);
             }
             updateChartDisplay();
@@ -1620,9 +1592,9 @@
                     if (_lastKnownScrapedAt !== null) {
                         // New data detected — silently refresh everything
                         console.log('🔄 New data detected via polling. Auto-refreshing...');
-                        loadLatestPrices();
+                        loadQuotes(displayMode);
                         fetchDatabaseStats();
-                        const today = new Date().toISOString().split('T')[0];
+                        const today = marketToday();
                         populateFilters(today);
                         showToast('🌿 Dashboard updated with fresh market data!');
                     }
@@ -1642,7 +1614,7 @@
             fetchDatabaseStats();
             
             // 3. Load district search filters and categories
-            const today = new Date().toISOString().split('T')[0];
+            const today = marketToday();
             populateFilters(today);
             populateCategories();
             
