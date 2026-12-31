@@ -1,45 +1,69 @@
+"""Dispatch price updates via the provider that issued each device token."""
+import asyncio
+import json
 import logging
+import os
+import urllib.request
+
 from core.firebase import send_push_notification
 
 logger = logging.getLogger(__name__)
 
+
+def _expo_batch(tokens: list[str], title: str, body: str) -> int:
+    messages = [
+        {"to": token, "title": title, "body": body, "channelId": "default", "sound": "default"}
+        for token in tokens
+    ]
+    headers = {"Content-Type": "application/json"}
+    if access_token := os.getenv("EXPO_ACCESS_TOKEN"):
+        headers["Authorization"] = f"Bearer {access_token}"
+    request = urllib.request.Request(
+        "https://exp.host/--/api/v2/push/send",
+        data=json.dumps(messages).encode(),
+        headers=headers,
+    )
+    with urllib.request.urlopen(request, timeout=8) as response:
+        tickets = json.load(response).get("data", [])
+    return sum(ticket.get("status") == "ok" for ticket in tickets)
+
+
 async def notify_price_changes(db, new_items: list):
-    """
-    Checks if there are devices registered and sends a push notification 
-    for the newly updated items.
-    """
     if not new_items:
         return
-        
-    try:
-        collection = db["devices"]
-        devices = await collection.find({}).to_list(1000)
-        if not devices:
-            logger.info("No registered devices to notify.")
-            return
-            
-        # Example: Notify about the first updated item or create a summary message
-        item = new_items[0]
-        title = "Live Market Price Update!"
-        body = f"{item.get('commodity', 'Flower')} price is now ₹{item.get('price')} in {item.get('district')}!"
-        
-        success_count = 0
-        for device in devices:
-            token = device.get("token")
-            if token:
-                # If using Expo, we should ideally use Expo Push API, 
-                # but if using FCM directly via Expo, the token works with firebase_admin.
-                # For this implementation we'll pass it to our FCM wrapper.
-                # Note: 'ExponentPushToken[...]' is an Expo token, not FCM. 
-                # If they are Expo tokens, we would actually use the exponent_server_sdk python package.
-                # For standard Firebase integration as requested by the user, we assume standard FCM tokens 
-                # or FCM configured directly in Expo. Let's log it.
-                if token.startswith("ExponentPushToken"):
-                    logger.warning("Found Expo token instead of FCM. Ensure Firebase is natively configured in Expo.")
-                
-                if send_push_notification(token, title, body):
-                    success_count += 1
-                    
-        logger.info(f"Sent notifications to {success_count} out of {len(devices)} devices.")
-    except Exception as e:
-        logger.error(f"Error in notify_price_changes: {e}")
+    item = new_items[0]
+    title = "HarvestHub market prices"
+    name = item.get("commodity_name") or item.get("commodity") or "Commodity"
+    body = f"{name} · ₹{item.get('price')}/{item.get('unit') or 'Kg'}"
+    if market := (item.get("market_name") or item.get("district")):
+        body += f" · {market}"
+    if day := item.get("date_scraped"):
+        body += f" · {day}"
+    if len(new_items) > 1:
+        body += f" (+{len(new_items) - 1} other updates)"
+
+    async def send_expo(tokens):
+        try:
+            return await asyncio.to_thread(_expo_batch, tokens, title, body)
+        except (OSError, ValueError, AttributeError, TypeError):
+            logger.warning("Expo push request failed for %d devices", len(tokens))
+            return 0
+
+    expo = []
+    seen = set()
+    accepted = 0
+    async for device in db["devices"].find({}, {"token": 1}):
+        token = device.get("token")
+        if not isinstance(token, str) or not token or token == "dummy-token-expo-go" or token in seen:
+            continue
+        seen.add(token)
+        if token.startswith(("ExponentPushToken[", "ExpoPushToken[")):
+            expo.append(token)
+            if len(expo) == 100:
+                accepted += await send_expo(expo)
+                expo = []
+        elif await asyncio.to_thread(send_push_notification, token, title, body):
+            accepted += 1
+    if expo:
+        accepted += await send_expo(expo)
+    logger.info("Push providers accepted %d of %d devices", accepted, len(seen))
