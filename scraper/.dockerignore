@@ -1,0 +1,13 @@
+# Scraper build context. Runtime data and service accounts stay outside the image.
+**
+!Dockerfile
+!requirements.txt
+!src/
+!src/**
+**/__pycache__/
+**/*.pyc
+**/.env*
+**/*service-account*.json
+**/*credentials*.json
+**/*.key
+**/*.pem

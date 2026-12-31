@@ -7,13 +7,14 @@ Validates:
 4. Pipeline Status (MongoDB Persistence, Data Continuity)
 """
 
+import os
 import sys
 import time
 import requests
 import json
 
 BASE_URL = "http://localhost:8000"
-INTERNAL_SECRET = "harvesthub_internal_secret_key_2026"
+INTERNAL_SECRET = os.environ.get("INTERNAL_API_SECRET", "")
 
 def log_test(name, passed, detail=""):
     mark = "✓ PASS" if passed else "✗ FAIL"

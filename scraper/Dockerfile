@@ -7,7 +7,7 @@ WORKDIR /app
 
 # Install Python dependencies first (Docker layer caching)
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt && playwright install chromium
+RUN pip install --no-cache-dir -r requirements.txt
 
 
 # Copy scraper source code

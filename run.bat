@@ -32,9 +32,8 @@ if "%CHOICE%"=="2" (
     
     echo [INFO] Cleaning up any old conflicting containers...
     docker-compose down --remove-orphans >nul 2>nul
-    docker rm -f harvesthub_mongo harvesthub_backend harvesthub_scraper harvesthub_nginx >nul 2>nul
     
-    echo [INFO] Booting Farmer's Hub services via Docker Compose...
+    echo [INFO] Booting HarvestHub services via Docker Compose...
     docker-compose up --build -d
     if !errorlevel! neq 0 (
         echo [WARNING] Docker Compose failed to start containers.
@@ -180,7 +179,7 @@ if %errorlevel% equ 0 (
 
 :: 4. Launch FastAPI Backend in a minimized console
 echo [INFO] Launching FastAPI Backend (port 8000)...
-start "Athanur Backend" /min cmd /k "cd /d %PROJECT_ROOT%backend && uvicorn src.main:app --host 0.0.0.0 --reload --port 8000"
+start "HarvestHub Backend" /min cmd /k "cd /d %PROJECT_ROOT%backend && uvicorn src.main:app --host 0.0.0.0 --reload --port 8000"
 
 :: 5. Polling wait for FastAPI Backend readiness
 echo [INFO] Polling for backend API readiness...
@@ -204,7 +203,7 @@ if "%API_OK%"=="1" (
 
 :: 6. Launch Scraper Scheduler in a minimized console
 echo [INFO] Launching Scraper Scheduler Service...
-start "Athanur Scraper" /min cmd /k "cd /d %PROJECT_ROOT% && python scraper/src/main.py"
+start "HarvestHub Scraper" /min cmd /k "cd /d %PROJECT_ROOT% && python scraper/src/main.py"
 echo  [3/4] Scraper         ✓ RUNNING (Background Worker Service)
 
 :: 7. Detect Laptop Local Network IP Address

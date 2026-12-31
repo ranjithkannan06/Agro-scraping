@@ -212,7 +212,6 @@ stop_services() {
     sleep 1
     pkill -9 -f "scraper/src/main.py" 2>/dev/null || true
     pkill -9 -f "uvicorn src.main:app" 2>/dev/null || true
-    rm -f "$PROJECT_DIR/.scraper.pid"
     rm -f "$PID_BACKEND" "$PID_SCRAPER"
 
     echo -e "${GREEN}All HarvestHub services in WSL stopped cleanly.${NC}"

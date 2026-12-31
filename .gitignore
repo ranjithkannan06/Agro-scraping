@@ -94,3 +94,6 @@ diagnostics/
 
 # ── MS Office temp files ─────────────────────────────────────
 ~$*
+
+# Isolated local demo instance, temporary keys, console email and outputs
+.copy-run/

@@ -1,0 +1,17 @@
+# Backend build context. Secrets are provided at runtime only.
+**
+!backend/
+!backend/Dockerfile
+!backend/requirements.txt
+!backend/src/
+!backend/src/**
+!web_dashboard/
+!web_dashboard/index.html
+!web_dashboard/market.js
+**/__pycache__/
+**/*.pyc
+**/.env*
+**/*service-account*.json
+**/*credentials*.json
+**/*.key
+**/*.pem

@@ -5,10 +5,9 @@ echo ========================================================================
 
 :: 1. Stopping named local CMD windows and uvicorn processes
 echo [INFO] Terminating local command windows and servers...
-taskkill /f /fi "WINDOWTITLE eq Athanur Backend*" >nul 2>nul
-taskkill /f /fi "WINDOWTITLE eq Athanur Scraper*" >nul 2>nul
+taskkill /f /fi "WINDOWTITLE eq HarvestHub Backend*" >nul 2>nul
+taskkill /f /fi "WINDOWTITLE eq HarvestHub Scraper*" >nul 2>nul
 taskkill /f /fi "WINDOWTITLE eq MongoDB Daemon*" >nul 2>nul
-taskkill /f /im uvicorn.exe >nul 2>nul
 
 :: 2. Stopping containerized Docker Compose services
 echo [INFO] Auditing Docker Compose services...
@@ -22,6 +21,6 @@ if %errorlevel% equ 0 (
 )
 
 echo ========================================================================
-echo ✅ All Farmer's Hub services terminated cleanly.
+echo ✅ All HarvestHub services terminated cleanly.
 echo ========================================================================
 ping 127.0.0.1 -n 4 >nul
