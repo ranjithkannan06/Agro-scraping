@@ -13,6 +13,7 @@ from app.repositories import (
     AuditRepository,
     PasswordResetTokenRepository,
     ProfileRepository,
+    SalesRepository,
     RefreshTokenRepository,
     UserRepository,
     VerificationTokenRepository,
@@ -58,3 +59,9 @@ def get_password_reset_token_repo(db: AsyncIOMotorDatabase = Depends(require_dat
 
 def get_audit_repo(db: AsyncIOMotorDatabase = Depends(require_database)) -> AuditRepository:
     return AuditRepository(db["audit_logs"])
+
+
+def get_sales_repo_factory(db: AsyncIOMotorDatabase = Depends(require_database)):
+    def _for_owner(owner_id: str) -> SalesRepository:
+        return SalesRepository(db["sales"], owner_id)
+    return _for_owner

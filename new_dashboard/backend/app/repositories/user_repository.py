@@ -51,6 +51,45 @@ class UserRepository:
             raise ValueError("collection must not be None.")
         self._collection = collection
 
+    async def deletion_date(self, user_id):
+        doc = await self._collection.find_one({"_id": _parse_oid(user_id)}, {"deletion_scheduled_for": 1})
+        return doc.get("deletion_scheduled_for") if doc else None
+
+    async def schedule_deletion(self, user_id, days):
+        now = utc_now()
+        await self._collection.update_one(
+            {"_id": _parse_oid(user_id), "deleted_at": None, "deletion_scheduled_for": None},
+            {"$set": {"deletion_scheduled_for": now + timedelta(days=days), "updated_at": now}},
+        )
+        return await self.deletion_date(user_id)
+
+    async def cancel_deletion(self, user_id):
+        now = utc_now()
+        result = await self._collection.update_one(
+            {"_id": _parse_oid(user_id), "deleted_at": None, "deletion_scheduled_for": {"$gt": now}},
+            {"$unset": {"deletion_scheduled_for": ""}, "$set": {"updated_at": now}},
+        )
+        return bool(result.modified_count)
+
+    async def expire_pending(self):
+        now = utc_now()
+        await self._collection.update_many(
+            {"deletion_scheduled_for": {"$lte": now}, "deleted_at": None},
+            {"$set": {"deleted_at": now, "updated_at": now, "is_active": False},
+             "$inc": {"token_version": 1}},
+        )
+
+    async def claim_reveal(self, actor_id, limit):
+        day = utc_now().strftime("%Y-%m-%d")
+        # Atomic daily counter shared by all processes serving this administrator.
+        used = {"$cond": [{"$eq": ["$reveal_day", day]}, {"$ifNull": ["$reveal_count", 0]}, 0]}
+        result = await self._collection.find_one_and_update(
+            {"_id": _parse_oid(actor_id), "deleted_at": None, "$expr": {"$lt": [used, limit]}},
+            [{"$set": {"reveal_day": day, "reveal_count": {"$add": [used, 1]}}}],
+            projection={"reveal_count": 1}, return_document=ReturnDocument.AFTER,
+        )
+        return limit - result["reveal_count"] if result else None
+
     async def create(self, data: UserCreate) -> UserPrivateResponse:
         if not isinstance(data, UserCreate):
             data = UserCreate.model_validate(data)

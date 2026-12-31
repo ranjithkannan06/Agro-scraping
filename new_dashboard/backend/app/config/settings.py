@@ -136,6 +136,7 @@ class Settings(BaseSettings):
     CURRENT_CONSENT_VERSION: str = Field(default="1.0", min_length=1, max_length=32)
     REVEAL_PHONE_DAILY_LIMIT: int = Field(default=20, ge=1, le=1000)
     DELETION_GRACE_DAYS: int = Field(default=30, ge=1, le=365)
+    MARKET_API_URL: str = "http://127.0.0.1:8000/api"
     PRICE_LOOKBACK_DAYS: int = Field(default=14, ge=1, le=365)
 
     @field_validator("MONGODB_URI")

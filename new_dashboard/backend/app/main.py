@@ -1,7 +1,10 @@
 """
 HarvestHub New Dashboard — FastAPI Application Entry Point.
 """
+import asyncio
 import logging
+from contextlib import suppress
+from app.repositories import UserRepository
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI
@@ -33,16 +36,32 @@ logger = logging.getLogger("new_dashboard")
 async def lifespan(app: FastAPI):
     """Application lifespan manager."""
     logger.info("Starting %s v%s on port %d...", settings.APP_NAME, settings.APP_VERSION, settings.PORT)
-    await init_db()
-    yield
-    await close_db()
+    db = await init_db()
+
+    async def expire_accounts():
+        while True:
+            try:
+                await UserRepository(db["users"]).expire_pending()
+            except Exception:
+                logger.exception("Failed to expire pending account deletions")
+            await asyncio.sleep(60)
+
+    worker = asyncio.create_task(expire_accounts()) if db is not None else None
+    try:
+        yield
+    finally:
+        if worker:
+            worker.cancel()
+            with suppress(asyncio.CancelledError):
+                await worker
+        await close_db()
     logger.info("Shutting down %s cleanly.", settings.APP_NAME)
 
 
 app = FastAPI(
     title=settings.APP_NAME,
     version=settings.APP_VERSION,
-    description="Standalone foundation for the new HarvestHub dual-sided dashboard.",
+    description="HarvestHub customer and admin dashboard with read-only market pricing.",
     lifespan=lifespan,
     docs_url="/docs" if settings.DEBUG else None,
     redoc_url="/redoc" if settings.DEBUG else None,
@@ -60,7 +79,15 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type", "X-CSRF-Token", "X-Client"],
 )
 
-# Register Phase 1–4 routers (stub routers mounted so main.py stays frozen)
+@app.middleware("http")
+async def prevent_private_caching(request, call_next):
+    response = await call_next(request)
+    if request.url.path.split("/")[1] in {"me", "admin", "auth"}:
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+# Register application routers
 app.include_router(api_router, prefix="/api")
 app.include_router(auth_router, prefix="/auth", tags=["Auth"])
 app.include_router(admin_users_router, prefix="/admin", tags=["Admin Users"])
