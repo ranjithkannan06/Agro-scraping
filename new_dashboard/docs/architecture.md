@@ -1,3 +1,5 @@
+> Historical design proposal. For the implemented MongoDB, JWT and HTTP price bridge, see [the current guide](../README.md).
+
 # HarvestHub New Dashboard — Architecture & Security Boundaries
 
 ## 1. Architectural Principles

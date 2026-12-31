@@ -1,6 +1,18 @@
 # 🌾 HarvestHub — Agro Price Tracker
 
+**Local demo** · [Run and test on an isolated MongoDB copy](COPY_DEMO.md). Start from the project root with `.\.venv\Scripts\python.exe scripts\copy_demo.py start`. The ordinary launch commands below use your configured databases.
+
+
 > A personal learning project that scrapes agricultural commodity prices from [vayalagro.com](https://vayalagro.com), stores them in MongoDB, and exposes them through a FastAPI backend and a web dashboard.
+
+> **Before starting the worker on an existing database** read [the migration guide](scraper/ETL_ARCHITECTURE.md). If the four-field unique index exists, the scraper stops before writing. Keep the market API running for read access. The copy-only check in [scripts/check_market_copy.py](scripts/check_market_copy.py) exercises migration and recovery in a random local test database. It never targets the live database.
+
+## Current applications
+
+- The [original dashboard](web_dashboard/index.html) and [mobile app](mobile/README.md) use the price API on port 8000. MongoDB is the primary store. Google Sheets provides a secondary copy for Vercel and may lag. Keep column I available for Variety.
+- The [React portal](new_dashboard/README.md) uses a separate FastAPI service on port 8001 for private data. Its public price bridge reads from the main API. The Vite development server listens on 5173.
+- See [local backup and recovery](scripts/MARKET_BACKUPS.md) for verified BSON archives and optional scheduled backups. The backup covers the market collection only.
+- [API notes](API_DOCS.md) describe pagination, date fallback and the manual sync queue.
 
 ---
 
@@ -55,7 +67,8 @@ harvesthub/
 │       └── utils/                  ← retry, resource metrics, helpers
 │
 ├── web_dashboard/
-│   └── index.html                  ← Single-page dashboard (served at /dashboard)
+│   └── index.html                  ← Dashboard markup and rendering (served at /dashboard)
+│   └── market.js                   ← Pagination and Indian date helpers
 │
 ├── mobile/                         ← React Native (Expo) app [WIP]
 │
@@ -78,7 +91,7 @@ harvesthub/
       Local MongoDB         Firebase Cloud Messaging
           ▲
           │
-    Local Scraper Service / APScheduler
+    Dedicated asynchronous scraper worker
           │
           ▼
  Playwright Scraper ──► Google Sheets (Synced for Vercel)
@@ -91,7 +104,7 @@ harvesthub/
 | **Database** | Local MongoDB / MongoDB Atlas | Primary store for all commodity price records |
 | **Push** | Firebase Cloud Messaging | Mobile push notifications on new prices |
 | **Scraper** | Playwright (headless Chromium) | ETL — scrapes vayalagro.com → MongoDB & Google Sheets |
-| **Scheduler** | Local APScheduler Service | Runs background scraper service 2× per day |
+| **Scheduler** | Asyncio worker | Starts immediately and waits 15 minutes between runs by default |
 
 ---
 
@@ -127,16 +140,14 @@ cp .env.example .env
 
 ```bash
 # Start the backend API
-cd backend/src
-uvicorn main:app --reload --port 8000
+python -m uvicorn backend.src.main:app --reload --port 8000
 
 # Run scraper once (in a separate terminal)
-cd scraper/src
-python main.py --once
+python scraper/src/main.py --once
 
 # Or run persistent scheduler service locally
 cd scraper/src
-python main.py
+python scraper/src/main.py
 
 # Or run with Docker Compose (full stack)
 docker-compose up --build
@@ -146,8 +157,7 @@ docker-compose up --build
 
 ## ⏰ Scheduler
 
-The scraper container / service includes an integrated **APScheduler** background service configured to trigger scrapers automatically (or on demand via the `/api/sync/trigger` endpoint).
-
+The dedicated worker runs once on startup, then waits for SCRAPE_INTERVAL_MINUTES (default 15) or a queued request. Only run one worker per database. Starting FastAPI alone never starts the scraper. Set SCRAPER_MIN_RECORDS to a useful coverage threshold for your markets. Missing current-day data and low coverage are reported in scraper/outputs/reports and logs.
 
 ---
 
@@ -167,7 +177,7 @@ The scraper container / service includes an integrated **APScheduler** backgroun
 | GET | `/` | API root |
 | GET | `/dashboard` | Web dashboard HTML |
 | GET | `/api/prices` | Price records (paginated; supports `page`, `page_size`, `category`, `district`, `city`, `commodity`, `date` filters) |
-| GET | `/api/prices/latest` | Latest price per (commodity, market) pair — cached 30 min |
+| GET | `/api/prices/latest` | Latest quotes per commodity, district, market, variety and unit, paginated and cached 60 s |
 | GET | `/api/districts` | All known districts |
 | GET | `/api/districts/stats` | Database coverage statistics |
 | GET | `/api/districts/today` | Districts updated today |
@@ -175,7 +185,7 @@ The scraper container / service includes an integrated **APScheduler** backgroun
 | GET | `/api/cities` | Markets/cities (optional `district` filter) |
 | GET | `/api/markets` | Same as /cities (alias) |
 | GET | `/api/scraper/status` | Today's scraper run summary |
-| POST | `/api/notifications/token` | Register FCM device token |
+| POST | `/api/notifications/token` | Register Expo or FCM token |
 | POST | `/api/internal/notify` | [Internal] Trigger push notifications |
 | POST | `/api/internal/broadcast` | [Internal] WebSocket broadcast |
 | WS | `/ws/prices` | Real-time price update stream |
@@ -188,16 +198,16 @@ Diagnostic and utility scripts located in the `diagnostics/` directory for troub
 
 | Script | What it checks / does | Run Command |
 |---|---|---|
-| [check_network.py](file:///d:/agri/agri/diagnostics/check_network.py) | Reachability of vayalagro.com | `.venv/Scripts/python diagnostics/check_network.py` |
-| [check_elements.py](file:///d:/agri/agri/diagnostics/check_elements.py) | Dropdowns and buttons on live page | `.venv/Scripts/python diagnostics/check_elements.py` |
-| [check_page_structure.py](file:///d:/agri/agri/diagnostics/check_page_structure.py) | Category→district dropdown reactivity | `.venv/Scripts/python diagnostics/check_page_structure.py` |
-| [check_detail_page.py](file:///d:/agri/agri/diagnostics/check_detail_page.py) | Price history table extraction | `.venv/Scripts/python diagnostics/check_detail_page.py` |
-| [check_sheets.py](file:///d:/agri/agri/diagnostics/check_sheets.py) | Google Sheets connection + write access | `.venv/Scripts/python diagnostics/check_sheets.py` |
-| [check_mongodb.py](file:///d:/agri/agri/diagnostics/check_mongodb.py) | Record counts and breakdown by category | `.venv/Scripts/python diagnostics/check_mongodb.py` |
-| [diagnose_api.py](file:///d:/agri/agri/diagnostics/diagnose_api.py) | Targeted API probes (unicode-safe) | `.venv/Scripts/python diagnostics/diagnose_api.py` |
-| [diagnose_pagination.py](file:///d:/agri/agri/diagnostics/diagnose_pagination.py) | Probing page structure & details | `.venv/Scripts/python diagnostics/diagnose_pagination.py` |
-| [verify_item_count.py](file:///d:/agri/agri/diagnostics/verify_item_count.py) | Verifying item counts match source totals | `.venv/Scripts/python diagnostics/verify_item_count.py` |
-| [dump_to_sheets.py](file:///d:/agri/agri/diagnostics/dump_to_sheets.py) | Manually sync database records to Google Sheets | `.venv/Scripts/python diagnostics/dump_to_sheets.py` |
+| [check_network.py](diagnostics/check_network.py) | Reachability of vayalagro.com | `.venv/Scripts/python diagnostics/check_network.py` |
+| [check_elements.py](diagnostics/check_elements.py) | Dropdowns and buttons on live page | `.venv/Scripts/python diagnostics/check_elements.py` |
+| [check_page_structure.py](diagnostics/check_page_structure.py) | Category→district dropdown reactivity | `.venv/Scripts/python diagnostics/check_page_structure.py` |
+| [check_detail_page.py](diagnostics/check_detail_page.py) | Price history table extraction | `.venv/Scripts/python diagnostics/check_detail_page.py` |
+| [check_sheets.py](diagnostics/check_sheets.py) | Google Sheets connection + write access | `.venv/Scripts/python diagnostics/check_sheets.py` |
+| [check_mongodb.py](diagnostics/check_mongodb.py) | Record counts and breakdown by category | `.venv/Scripts/python diagnostics/check_mongodb.py` |
+| [diagnose_api.py](diagnostics/diagnose_api.py) | Targeted API probes (unicode-safe) | `.venv/Scripts/python diagnostics/diagnose_api.py` |
+| [diagnose_pagination.py](diagnostics/diagnose_pagination.py) | Probing page structure & details | `.venv/Scripts/python diagnostics/diagnose_pagination.py` |
+| [verify_item_count.py](diagnostics/verify_item_count.py) | Verifying item counts match source totals | `.venv/Scripts/python diagnostics/verify_item_count.py` |
+| [dump_to_sheets.py](diagnostics/dump_to_sheets.py) | Manually sync database records to Google Sheets | `.venv/Scripts/python diagnostics/dump_to_sheets.py` |
 
 ---
 

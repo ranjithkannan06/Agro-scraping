@@ -3,6 +3,7 @@ Vercel Serverless Function: Read market price data directly from Google Sheets.
 This is the Sheets → Dashboard bridge — no MongoDB required on Vercel.
 """
 import json
+from datetime import date as market_date, datetime, timezone, timedelta
 import os
 import re
 from http.server import BaseHTTPRequestHandler
@@ -19,7 +20,7 @@ def _get_worksheet():
 
     # Credentials from environment variable (set in Vercel dashboard)
     sa_json = os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON")
-    sheet_id = os.getenv("GOOGLE_SHEET_ID", "1hDprDhojdV0ZNjqWA4EXuFA64Ix13UEqBYs59ThpzVM")
+    sheet_id = os.environ["GOOGLE_SHEET_ID"]
 
     if not sa_json:
         raise RuntimeError("GOOGLE_SERVICE_ACCOUNT_JSON env var not set")
@@ -35,13 +36,12 @@ def _get_worksheet():
 
 
 def _parse_price(val):
-    """Convert a price string like '120' or '' to int or None."""
-    if not val:
+    """Sheets stores numeric rupees. Preserve fractions and reject malformed values."""
+    text = str(val).strip()
+    if len(text) > 24 or not re.fullmatch(r"(?:\d+|\d{1,3}(?:,\d{2,3})*,\d{3})(?:\.\d+)?", text):
         return None
-    try:
-        return int(float(str(val).strip()))
-    except (ValueError, TypeError):
-        return None
+    number = text.replace(",", "")
+    return float(number) if "." in number else int(number)
 
 
 def _sheet_rows_to_records(rows):
@@ -58,7 +58,9 @@ def _sheet_rows_to_records(rows):
             idx = col.get(key)
             return row[idx].strip() if idx is not None and idx < len(row) else default
 
-        price_modal = _parse_price(g("modal_price")) or _parse_price(g("min_price")) or 0
+        price_modal = _parse_price(g("modal_price") or g("min_price"))
+        if price_modal is None:
+            continue
         records.append({
             "date_scraped":   g("date_scraped"),
             "scraped_at":     g("date_scraped") + "T00:00:00",  # ISO format for dashboard
@@ -70,7 +72,8 @@ def _sheet_rows_to_records(rows):
             "price_min":      _parse_price(g("min_price")),
             "price_max":      _parse_price(g("max_price")),
             "price_modal":    price_modal,
-            "unit":           g("unit", "Kg"),
+            "unit":           g("unit") or "Kg",
+            "variety":        g("variety"),
             "source_url":     g("source_url"),
         })
     return records
@@ -104,8 +107,8 @@ def handle_prices_latest(records):
     """Return the most recent record per (commodity, market) pair."""
     seen = {}
     for r in records:
-        key = (r["commodity_name"], r["market_name"])
-        if key not in seen:
+        key = tuple(r.get(k, "") for k in ("commodity_name", "market_name", "district", "variety", "unit"))
+        if key not in seen or r["date_scraped"] > seen[key]["date_scraped"]:
             seen[key] = r
     return sorted(seen.values(), key=lambda x: x.get("date_scraped", ""), reverse=True)
 
@@ -123,31 +126,28 @@ def handle_prices(records, params):
 
     allow_fallback = params.get("latest_fallback", ["false"])[0].lower() in ("1", "true")
 
-    filtered = records
-    if category:
-        filtered = [r for r in filtered if r["category"].lower() == category.lower()]
-    if city:
-        city_clean = re.sub(r'(?i)\s+city$', '', city.strip())
-        pat_city = re.compile(re.escape(city_clean), re.IGNORECASE)
-        filtered = [r for r in filtered if pat_city.search(r["market_name"]) or pat_city.search(r["district"])]
-    if district:
-        dist_clean = re.sub(r'(?i)\s+city$', '', district.strip())
-        pat_dist = re.compile(re.escape(dist_clean), re.IGNORECASE)
-        filtered = [r for r in filtered if pat_dist.search(r["district"]) or pat_dist.search(r["market_name"])]
-    if commodity:
-        pat_comm = re.compile(re.escape(commodity), re.IGNORECASE)
-        filtered = [r for r in filtered if pat_comm.search(r["commodity_name"])]
+    if page < 1:
+        raise ValueError("Invalid page")
+    exact = params.get("exact", ["false"])[0].lower() in ("true", "1")
+    filtered = list(records)
+    for arg, key in (("category","category"), ("city","market_name"), ("district","district"),
+                     ("commodity","commodity_name"), ("variety","variety"), ("unit","unit")):
+        if arg in params:
+            value = params[arg][0].strip().casefold()
+            if exact or arg in ("category","variety","unit"):
+                filtered = [r for r in filtered if r.get(key, "").casefold() == value]
+            else:
+                filtered = [r for r in filtered if value in r.get(key, "").casefold()]
     if date:
-        date_filtered = [r for r in filtered if r["date_scraped"] == date]
-        if date_filtered:
-            filtered = date_filtered
-        elif allow_fallback:
-            latest_d = max((r.get("date_scraped", "") for r in filtered if r.get("date_scraped")), default=None)
-            if latest_d:
-                filtered = [r for r in filtered if r["date_scraped"] == latest_d]
-        else:
-            filtered = []
-
+        date = market_date.fromisoformat(date).isoformat()
+        if allow_fallback:
+            date = max((r["date_scraped"] for r in filtered if r["date_scraped"] <= date), default=None)
+        filtered = [r for r in filtered if date and r["date_scraped"] == date]
+    for arg in ("date_from", "date_to"):
+        if arg in params:
+            bound = market_date.fromisoformat(params[arg][0]).isoformat()
+            filtered = [r for r in filtered if (r["date_scraped"] >= bound if arg == "date_from"
+                                                else r["date_scraped"] <= bound)]
     filtered.sort(key=lambda x: x.get("date_scraped", ""), reverse=True)
     start = (page - 1) * page_size
     page_data = filtered[start: start + page_size]
@@ -170,14 +170,9 @@ def _clean_market_name(m: str) -> str:
 
 def handle_districts(records, today_only=False):
     """Return sorted list of unique normalized districts."""
-    if today_only and records:
-        latest_date = max((r.get("date_scraped", "") for r in records if r.get("date_scraped")), default=None)
-        if latest_date:
-            districts = {_clean_district_name(r["district"]) for r in records if r.get("date_scraped") == latest_date and r.get("district")}
-        else:
-            districts = {_clean_district_name(r["district"]) for r in records if r.get("district")}
-    else:
-        districts = {_clean_district_name(r["district"]) for r in records if r.get("district")}
+    today = datetime.now(timezone(timedelta(hours=5, minutes=30))).date().isoformat()
+    districts = {_clean_district_name(r["district"]) for r in records
+                 if r.get("district") and (not today_only or r.get("date_scraped") == today)}
     return sorted(d for d in districts if d)
 
 
@@ -190,12 +185,10 @@ def handle_markets(records, district=None):
         for r in records:
             r_dist = _clean_district_name(r.get("district", "")).lower()
             r_mkt = r.get("market_name", "")
-            r_mkt_lower = r_mkt.lower()
-            if dist_clean in r_dist or dist_clean in r_mkt_lower:
+            if dist_clean == (r_dist or _clean_district_name(r_mkt).lower()):
                 if r_mkt:
                     matched.add(_clean_market_name(r_mkt))
-        if matched:
-            return sorted(matched)
+        return sorted(matched)
     markets = {_clean_market_name(r["market_name"]) for r in records if r.get("market_name")}
     return sorted(m for m in markets if m)
 
@@ -229,28 +222,13 @@ def handle_districts_stats(records):
 
 class handler(BaseHTTPRequestHandler):
     def do_POST(self):
-        parsed = urlparse(self.path)
-        path = parsed.path.rstrip("/")
-        if path == "/api/sync/trigger":
-            auth_secret = os.getenv("AUTOMATION_SECRET")
-            if not auth_secret:
-                self._json(403, {"status": "error", "detail": "Automation sync is disabled."})
-                return
-            provided = self.headers.get("X-Automation-Secret") or ""
-            if not provided and self.headers.get("Authorization", "").startswith("Bearer "):
-                provided = self.headers.get("Authorization", "")[7:]
-                
-            if provided != auth_secret:
-                self._json(401, {"status": "error", "detail": "Unauthorized. Valid automation secret required."})
-                return
-            self._json(200, {"status": "success", "message": "Automation sync signal received."})
-            return
-        self._json(405, {"status": "error", "detail": "Method Not Allowed"})
+        # Only the FastAPI service has a queue and a worker.
+        self._json(405, {"status": "error", "detail": "Read-only Sheets API. Queue sync on the main price API."})
 
     def do_GET(self):
         parsed = urlparse(self.path)
         path   = parsed.path.rstrip("/")
-        params = parse_qs(parsed.query)
+        params = parse_qs(parsed.query, keep_blank_values=True)
         force  = params.get("refresh", [""])[0].lower() in ("1", "true")
 
         try:
@@ -263,18 +241,30 @@ class handler(BaseHTTPRequestHandler):
         # ---- Route dispatch ----
         if path == "/api/prices/latest":
             data = handle_prices_latest(records)
-            self._json(200, {"status": "success", "cached": cached,
-                             "count": len(data), "data": data})
+            try:
+                page = max(1, int(params.get("page", ["1"])[0]))
+                size = max(1, min(500, int(params.get("page_size", ["500"])[0])))
+            except ValueError:
+                return self._json(422, {"detail": "Invalid pagination"})
+            rows = data[(page-1)*size:page*size]
+            self._json(200, {"status": "success", "cached": cached, "page": page,
+                             "page_size": size, "total": len(data), "has_more": page*size < len(data),
+                             "count": len(rows), "data": rows})
 
         elif path == "/api/prices":
-            data, total = handle_prices(records, params)
-            if not data:
-                self._json(404, {"status": "error",
-                                 "detail": "No price records found matching the requested filters."})
-                return
-            page = int(params.get("page", ["1"])[0])
-            self._json(200, {"status": "success", "page": page,
+            try:
+                data, total = handle_prices(records, params)
+                page = int(params.get("page", ["1"])[0])
+                size = max(1, min(500, int(params.get("page_size", ["100"])[0])))
+            except ValueError:
+                return self._json(422, {"detail": "Invalid date or pagination"})
+            self._json(200, {"status": "success", "page": page, "page_size": size,
+                             "effective_date": data[0]["date_scraped"] if data and "date" in params else None,
+                             "has_more": page * size < total,
                              "count": len(data), "total": total, "data": data})
+
+        elif path == "/api/commodities":
+            self._json(200, {"status": "success", "data": sorted({r["commodity_name"] for r in records})})
 
         elif path == "/api/districts/stats":
             data = handle_districts_stats(records)
