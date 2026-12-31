@@ -1,5 +1,5 @@
 """
-Stage 0 Contract, Stub Router, Pricing Interface/Fake, Settings, and Fixture Tests.
+Stage 0 Contract, Router, Pricing Interface/Fake, Settings, and Fixture Tests.
 """
 import datetime
 from decimal import Decimal
@@ -87,7 +87,7 @@ async def test_fake_pricing_service_contract_and_math():
 
 
 @pytest.mark.asyncio
-async def test_stub_routes_501_and_rbac_with_shared_fixtures(
+async def test_routes_and_rbac_with_shared_fixtures(
     client_anon,
     client_customer_a,
     client_customer_b,
@@ -100,11 +100,7 @@ async def test_stub_routes_501_and_rbac_with_shared_fixtures(
     assert customer_a.id != customer_b.id
     assert len(seeded_market_prices) == 4
 
-    # Public prices endpoints return 501 even unauthenticated
-    for path in ("/prices", "/prices/commodities", "/prices/districts", "/prices/markets", "/prices/lookup"):
-        assert (await client_anon.get(path)).status_code == 501
-
-    # Private /me/* endpoints require auth (401 anon) and return 501 when authenticated
+    # Authentication gates still run before request-body validation.
     for method, path in (
         ("get", "/me/profile"),
         ("put", "/me/profile"),
@@ -122,7 +118,7 @@ async def test_stub_routes_501_and_rbac_with_shared_fixtures(
         ("get", "/me/summary"),
     ):
         assert (await getattr(client_anon, method)(path)).status_code == 401
-        assert (await getattr(client_customer_a, method)(path)).status_code == 501
+
 
     # Admin endpoints enforce admin/super_admin RBAC
     for method, path in (
@@ -131,5 +127,77 @@ async def test_stub_routes_501_and_rbac_with_shared_fixtures(
     ):
         assert (await getattr(client_anon, method)(path)).status_code == 401
         assert (await getattr(client_customer_b, method)(path)).status_code == 403
-        assert (await getattr(client_admin, method)(path)).status_code == 501
-        assert (await getattr(client_super_admin, method)(path)).status_code == 501
+    detail = f"/admin/users/{customer_a.id}"
+    for client in (client_admin, client_super_admin):
+        masked = (await client.get(detail)).json()
+        assert "phone" not in masked and masked["phone_masked"] != customer_a.phone
+        response = await client.post(detail + "/reveal-phone", json={"reason": "Requested assistance"})
+        assert response.json()["phone"] == customer_a.phone
+        assert response.headers["Cache-Control"] == "no-store"
+
+    profile = await client_customer_a.get("/me/profile")
+    assert profile.json()["full_name"] == customer_a.full_name
+    assert "phone_enc" not in profile.json()
+    updated = await client_customer_a.put("/me/profile", json={"district": "Tenkasi"})
+    assert updated.json()["district"] == "Tenkasi"
+    consent = (await client_customer_a.get("/me/consent")).json()
+    accepted = await client_customer_a.post("/me/consent", json={
+        "consent_version": consent["current_required_version"], "consent_accepted": True,
+    })
+    assert not accepted.json()["needs_reconsent"]
+    assert (await client_customer_a.delete("/me")).status_code == 202
+    assert (await client_customer_a.get("/me/profile")).json()["deletion_scheduled_for"]
+    assert (await client_customer_a.post("/me/cancel-deletion")).status_code == 200
+    assert (await client_customer_a.post("/me/cancel-deletion")).status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_sale_ledger(client_customer_a, client_customer_b):
+    buyer = client_customer_a
+    payload = dict(commodity_name="Tomato", market_name="Erode City", district="Erode",
+                   sale_date="2025-03-05", quantity="2", unit="quintal")
+    preview = await buyer.post("/me/sales/preview", json={
+        **payload, "manual_price": "30", "manual_price_unit": "kg",
+    })
+    assert preview.json()["total_amount"] == "6000.00"
+    created = await buyer.post("/me/sales", json={
+        **payload, "category": "Vegetables", "price_source": "manual",
+        "price_snapshot": "30", "price_unit": "kg",
+    })
+    assert created.status_code == 201, created.text
+    url = "/me/sales/" + created.json()["id"]
+    assert (await client_customer_b.get(url)).status_code == 404
+    assert (await client_customer_b.delete(url)).status_code == 404
+    assert (await buyer.get(url)).json()["total_amount"] == "6000.00"
+    assert (await buyer.put(url, json={"quantity": "3"})).json()["total_amount"] == "9000.00"
+    assert (await buyer.get("/me/summary")).json()["total_revenue"] == "9000.00"
+    assert len((await buyer.get("/me/sales")).json()["items"]) == 1
+    export = (await buyer.get("/me/export")).json()
+    assert len(export["sales"]) == 1 and "password_hash" not in export["user"]
+    assert (await buyer.delete(url)).status_code == 204
+    assert (await buyer.get("/me/summary")).json()["total_sales"] == 0
+
+
+@pytest.mark.asyncio
+async def test_public_price_service(monkeypatch):
+    import httpx
+    from app.main import app
+
+    async def fake_read(self, url, **kwargs):
+        if not url.startswith(settings.MARKET_API_URL):
+            return await original(self, url, **kwargs)
+        data = [{"commodity_name": "Tomato", "district": "Erode", "market_name": "Erode City",
+                 "category": "Vegetables", "date_scraped": "2025-03-05", "price": 30,
+                 "unit": "Kg"}] if url.endswith("/prices") else ["Example"]
+        return httpx.Response(200, request=httpx.Request("GET", url), json={"data": data, "total": 1})
+
+    original = httpx.AsyncClient.get
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_read)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        for path in ("districts", "markets", "commodities"):
+            assert (await client.get("/prices/" + path)).json()["items"] == ["Example"]
+        records = (await client.get("/prices")).json()
+        assert records["items"][0]["price"] == "30" and records["next_cursor"] is None
+        result = await client.get("/prices/lookup?commodity=Tomato&district=Erode&market=Erode+City&date=2025-03-06")
+        assert result.json()["fallback_used"]
+        assert result.json()["price_source_date"] == "2025-03-05"

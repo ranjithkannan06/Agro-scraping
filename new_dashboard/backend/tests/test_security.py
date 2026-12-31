@@ -1,5 +1,5 @@
 """
-Security & Isolation Integration Tests against isolated MongoDB (harvesthub_dashboard_dev).
+Security & Isolation Integration Tests against isolated MongoDB (hh_test_*).
 
 Verifies all Step 7 requirements:
 1. User A cannot read, list, update, or delete User B's profile or sales (including guessing B's ObjectId).
@@ -54,7 +54,7 @@ async def test_db():
         pytest.skip("Local MongoDB server is not running")
 
     db = client[settings.DB_NAME]
-    assert db.name == "harvesthub_dashboard_dev"
+    assert db.name == settings.DB_NAME
     assert db.name != "harvesthub"
 
     created = {"users": [], "profiles": [], "sales": [], "audit_logs": []}

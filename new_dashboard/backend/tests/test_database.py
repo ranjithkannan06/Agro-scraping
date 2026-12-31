@@ -15,7 +15,7 @@ from app.database.indexes import INDEX_DEFINITIONS, create_indexes
 
 
 def test_database_isolation_configuration():
-    assert settings.DB_NAME == "harvesthub_dashboard_dev"
+    assert settings.DB_NAME.startswith("hh_test_")
     assert settings.DB_NAME != "harvesthub"
 
 
@@ -44,12 +44,12 @@ async def test_database_connection_and_idempotent_indexes():
         pytest.skip("Local MongoDB server is not running, skipping live connection test")
 
     try:
-        assert db.name == "harvesthub_dashboard_dev"
+        assert db.name == settings.DB_NAME
         assert db.name != "harvesthub"
 
         health = await check_db_health()
         assert health["status"] == "connected"
-        assert health["database"] == "harvesthub_dashboard_dev"
+        assert health["database"] == settings.DB_NAME
         assert health["latency_ms"] is not None
 
         # Run create_indexes TWICE to confirm idempotency
@@ -117,6 +117,6 @@ async def test_database_disconnected_health_check():
     await close_db()
     health = await check_db_health()
     assert health["status"] == "disconnected"
-    assert health["database"] == "harvesthub_dashboard_dev"
+    assert health["database"] == settings.DB_NAME
     assert health["latency_ms"] is None
     assert "password" not in str(health).lower()

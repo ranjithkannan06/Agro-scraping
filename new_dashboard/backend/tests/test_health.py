@@ -5,6 +5,7 @@ and no sensitive information is leaked.
 """
 from fastapi.testclient import TestClient
 from app.main import app
+from app.config.settings import settings
 
 client = TestClient(app)
 
@@ -20,7 +21,7 @@ def test_root_health():
     assert "database" in data
     assert "status" in data["database"]
     assert "database" in data["database"]
-    assert data["database"]["database"] == "harvesthub_dashboard_dev"
+    assert data["database"]["database"] == settings.DB_NAME
 
     # Verify no secrets or credentials leaked
     text = response.text.lower()
@@ -37,7 +38,7 @@ def test_api_v1_health():
     assert data["status"] in ("ok", "degraded")
     assert data["app"] == "HarvestHub New Dashboard API"
     assert "database" in data
-    assert data["database"]["database"] == "harvesthub_dashboard_dev"
+    assert data["database"]["database"] == settings.DB_NAME
 
 
 def test_root_endpoint():

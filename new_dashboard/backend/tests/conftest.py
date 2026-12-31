@@ -27,8 +27,11 @@ def _ephemeral_key() -> str:
 
 
 os.environ.setdefault("APP_ENV", "test")
-os.environ.setdefault("MONGODB_URI", "mongodb://127.0.0.1:27017")
-os.environ.setdefault("DB_NAME", "harvesthub_dashboard_dev")
+os.environ["MONGODB_URI"] = (
+    "mongodb://127.0.0.1:37027" if os.environ.get("HARVEST_COPY_ONLY") == "1"
+    else "mongodb://127.0.0.1:27017"
+)
+os.environ["DB_NAME"] = "hh_test_" + uuid.uuid4().hex
 os.environ.setdefault("SUPER_ADMIN_EMAIL", "superadmin.test@example.com")
 os.environ.setdefault("FIELD_ENCRYPTION_KEY", _ephemeral_key())
 os.environ.setdefault("BLIND_INDEX_KEY", _ephemeral_key())

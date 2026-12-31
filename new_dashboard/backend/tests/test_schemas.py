@@ -131,7 +131,7 @@ def test_profile_schemas_validation_and_secret_exclusion():
 
 
 def test_sale_schemas_validation_and_exact_decimal():
-    today = datetime.now(timezone.utc).date()
+    today = datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
     sale = SaleCreate(
         commodity_name="Tomato",
         category="Vegetables",
