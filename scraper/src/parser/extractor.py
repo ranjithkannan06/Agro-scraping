@@ -10,6 +10,7 @@ from typing import Any, Dict, List
 
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
+from transformer.cleaner import parse_price
 from config.constants import DEFAULT_RETRY_ATTEMPTS, VAYAL_DISTRICT_MAPPING
 
 logger = logging.getLogger("vayal_extractor")
@@ -47,14 +48,6 @@ async def robust_action(page, action_type: str, target: str, *args, max_retries:
         if attempt < max_retries:
             await asyncio.sleep((2**attempt) + random.uniform(0.5, 1.5))
     raise RuntimeError(f"Action {action_type!r} on {target!r} failed after {max_retries} attempts")
-
-
-def parse_price(value_str: Any) -> int | None:
-    if not value_str:
-        return None
-    clean_str = str(value_str).split("/")[0].split("Per")[0]
-    digits = "".join(filter(str.isdigit, clean_str))
-    return int(digits) if digits else None
 
 
 def clean_date_string(date_str: Any) -> str | None:
@@ -261,6 +254,10 @@ async def scrape_detail_page(page, detail_url, category, commodity_name, market_
             return records
 
         date_idx, price_idx, unit_idx = _detect_columns(rows_data[0])
+        variety_idx = next(
+            (i for i, name in enumerate(rows_data[0]) if name.strip().casefold() in {"variety", "variety name"}),
+            None,
+        )
         for row in rows_data[1:]:
             if len(row) <= date_idx:
                 continue
@@ -277,6 +274,7 @@ async def scrape_detail_page(page, detail_url, category, commodity_name, market_
                     "market_name": market_name,
                     "district": get_standardized_district(district or market_name),
                     "price": price,
+                    "variety": row[variety_idx].strip() if variety_idx is not None and len(row) > variety_idx else "",
                     "unit": extracted_unit or fallback_unit or "Kg",
                     "date_scraped": clean_date_string(raw_date),
                     "source_url": detail_url,

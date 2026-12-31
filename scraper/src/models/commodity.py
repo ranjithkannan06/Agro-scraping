@@ -35,17 +35,17 @@ class CommodityRecord:
     district: str
     market: str
     variety: str
-    minimum_price: Optional[int]
-    maximum_price: Optional[int]
-    modal_price: int
+    minimum_price: Optional[int | float]
+    maximum_price: Optional[int | float]
+    modal_price: int | float
     date: str
     source_url: str
     scraped_time: datetime
     unit: str = "Kg"
 
     @property
-    def key(self) -> tuple[str, str, str, str]:
-        return (self.commodity, self.district, self.market, self.date)
+    def key(self) -> tuple[str, str, str, str, str, str]:
+        return (self.commodity, self.district, self.market, self.date, self.variety, self.unit)
 
     def to_dict(self) -> Dict[str, Any]:
         data = asdict(self)
