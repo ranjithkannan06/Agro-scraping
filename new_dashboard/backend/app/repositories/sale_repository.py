@@ -7,6 +7,9 @@ Security & precision guarantees:
 - Recomputes total_amount using exact Decimal arithmetic on create and price/quantity updates.
 - Converts Decimals to BSON Decimal128 without floating-point loss.
 """
+from datetime import datetime, time, timezone
+from decimal import Decimal
+from app.schemas.common import from_mongo_doc
 from typing import Any, Dict, List, Optional, Union
 
 from bson import ObjectId
@@ -30,6 +33,46 @@ class SalesRepository(OwnedRepository):
 
     def __init__(self, collection: AsyncIOMotorCollection, owner_id: Union[str, ObjectId]) -> None:
         super().__init__(collection, owner_id)
+
+    @staticmethod
+    def _filters(start=None, end=None, commodity=None):
+        query = {}
+        if start:
+            query["$gte"] = datetime.combine(start, time.min, tzinfo=timezone.utc)
+        if end:
+            query["$lte"] = datetime.combine(end, time.max, tzinfo=timezone.utc)
+        filters = {"sale_date": query} if query else {}
+        if commodity:
+            filters["commodity_name"] = commodity
+        return filters
+
+    async def page(self, start, end, commodity, cursor, limit):
+        filters = self._filters(start, end, commodity)
+        if cursor:
+            filters["_id"] = {"$lt": ObjectId(cursor)}
+        docs = await self.find_many(filter=filters, sort=[("_id", DESCENDING)], limit=limit + 1)
+        items = [SalePrivateResponse.model_validate(doc) for doc in docs[:limit]]
+        return {"items": items, "next_cursor": items[-1].id if len(docs) > limit else None}
+
+    async def export_sales(self):
+        cursor = self._collection.find(self._scoped_filter(), SALE_PRIVATE_PROJECTION)
+        return [SalePrivateResponse.model_validate(from_mongo_doc(row)) async for row in cursor]
+
+    async def summary(self, start, end):
+        cursor = self._collection.aggregate([
+            {"$match": self._scoped_filter(self._filters(start, end))},
+            {"$group": {"_id": "$commodity_name", "count": {"$sum": 1},
+                        "amount": {"$sum": "$total_amount"}}},
+            {"$sort": {"_id": 1}},
+        ])
+        items = []
+        revenue = Decimal("0.00")
+        async for row in cursor:
+            amount = row["amount"].to_decimal()
+            items.append(dict(commodity_name=row["_id"], total_sales=row["count"], total_amount=str(amount)))
+            revenue += amount
+        return dict(total_sales=sum(i["total_sales"] for i in items), total_revenue=str(revenue),
+                    by_commodity=items)
 
     async def create(self, data: SaleCreate) -> SalePrivateResponse:
         if not isinstance(data, SaleCreate):
@@ -87,13 +130,18 @@ class SalesRepository(OwnedRepository):
             if non_nullable in raw_updates and raw_updates[non_nullable] is None:
                 raise ValueError(f"{non_nullable} cannot be set to null.")
 
-        if "quantity" in raw_updates or "price_snapshot" in raw_updates:
+        if {"quantity", "price_snapshot", "unit", "price_unit"} & raw_updates.keys():
             existing = await self.find_one(sale_id, projection=SALE_PRIVATE_PROJECTION)
             if existing is None:
                 return None
             new_qty = raw_updates.get("quantity", existing["quantity"])
             new_price = raw_updates.get("price_snapshot", existing["price_snapshot"])
-            raw_updates["total_amount"] = compute_sale_total(new_qty, new_price)
+            raw_updates["total_amount"] = compute_sale_total(
+                new_qty, new_price, raw_updates.get("unit", existing["unit"]),
+                raw_updates.get("price_unit", existing["price_unit"]),
+            )
+            if raw_updates["total_amount"] <= 0:
+                raise ValueError("Sale total must be at least 0.01.")
 
         doc = await self.update_one(sale_id, raw_updates, projection=SALE_PRIVATE_PROJECTION)
         return SalePrivateResponse.model_validate(doc) if doc else None

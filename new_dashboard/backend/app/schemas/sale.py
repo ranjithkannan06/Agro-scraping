@@ -4,11 +4,11 @@ Sale Data Model and Strict Pydantic v2 Schemas (collection: sales).
 Security & precision guarantees:
 - Exact Decimal arithmetic converted to/from BSON Decimal128.
 - quantity must be > 0 and <= 1,000,000.
-- sale_date cannot be in the future (UTC).
+- sale_date cannot be in the future (India market day).
 - owner_id and deleted_at are forbidden on input payloads (enforced by repository).
 - extra fields are strictly forbidden.
 """
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timezone, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from enum import Enum
 from typing import Optional
@@ -82,7 +82,7 @@ SALE_PUBLIC_PROJECTION = {
 
 
 def _normalize_sale_date(value: date | datetime | str) -> datetime:
-    """Parse sale_date into UTC datetime and reject future dates relative to UTC today."""
+    """Parse sale_date into UTC datetime and reject future dates relative to the current Indian market day."""
     if isinstance(value, str):
         stripped = value.strip()
         if ISO_DATE_REGEX.match(stripped):
@@ -97,8 +97,8 @@ def _normalize_sale_date(value: date | datetime | str) -> datetime:
     else:
         raise ValueError(f"Unsupported sale_date type: {type(value).__name__}")
 
-    today_utc = datetime.now(timezone.utc).date()
-    if dt.date() > today_utc:
+    market_today = datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
+    if dt.date() > market_today:
         raise ValueError("sale_date cannot be in the future.")
     return dt
 
@@ -119,9 +119,16 @@ def _normalize_price_source_date(value: Optional[date | datetime | str]) -> Opti
     raise ValueError(f"Unsupported price_source_date type: {type(value).__name__}")
 
 
-def compute_sale_total(quantity: Decimal, price_snapshot: Decimal) -> Decimal:
+def compute_sale_total(quantity: Decimal, price_snapshot: Decimal, unit="kg", price_unit="kg") -> Decimal:
     """Compute exact sale total using Decimal multiplication (rounded to 2dp only if >2dp)."""
-    exact = quantity * price_snapshot
+    weights = {"kg": 1, "quintal": 100, "ton": 1000, "tonne": 1000}
+    source, target = unit.lower(), price_unit.lower()
+    if source == target or (source == "piece" and target in ("nos", "no's")):
+        exact = quantity * price_snapshot
+    elif source in weights and target in weights:
+        exact = quantity * weights[source] * price_snapshot / weights[target]
+    else:
+        raise ValueError("Incompatible sale and price units.")
     return exact.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
@@ -154,14 +161,15 @@ class SaleCreate(StrictBaseModel):
 
     @model_validator(mode="after")
     def verify_or_compute_total(self) -> "SaleCreate":
-        expected = compute_sale_total(self.quantity, self.price_snapshot)
+        expected = compute_sale_total(self.quantity, self.price_snapshot, self.unit, self.price_unit)
+        if expected <= 0:
+            raise ValueError("Sale total must be at least 0.01.")
         if self.total_amount is not None:
             if abs(self.total_amount - expected) > Decimal("0.01"):
                 raise ValueError(
                     f"total_amount ({self.total_amount}) does not match quantity * price_snapshot ({expected})."
                 )
-        else:
-            self.total_amount = expected
+        self.total_amount = expected
         return self
 
 
