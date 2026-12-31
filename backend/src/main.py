@@ -46,29 +46,6 @@ async def check_rate_limit(ip: str) -> bool:
     _rate_limit_store[ip].append(now)
     return True
 
-async def trigger_startup_initial_sync():
-    """Background startup task to run initial scrape if running in local host mode with Playwright available."""
-    try:
-        if os.path.exists("/.dockerenv"):
-            logger.info("[STARTUP] Docker environment detected. Scraper container manages scheduled scraping.")
-            return
-        if os.getenv("DISABLE_STARTUP_SCRAPE", "").lower() in ("true", "1"):
-            logger.info("[STARTUP] Standalone scraper service configured. Skipping initial in-process scrape.")
-            return
-        logger.info("[STARTUP] Triggering initial startup data sync...")
-        root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-        sys.path.insert(0, root_dir)
-        sys.path.insert(0, os.path.join(root_dir, "scraper", "src"))
-        from scraper.src.main import run_pipeline
-        summary = await run_pipeline(force=False)
-        logger.info("[STARTUP] Initial sync completed successfully.")
-    except Exception as exc:
-        logger.warning("[STARTUP] Initial local scrape skipped non-fatally: %s", exc)
-
-
-# ---------------------------------------------------------------------------
-# Lifespan — replaces deprecated @app.on_event("startup"/"shutdown")
-# ---------------------------------------------------------------------------
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # ── Startup Health Check ────────────────────────────────────────────────
@@ -87,26 +64,8 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         logger.error("[STARTUP] MongoDB connection failed.")
 
-    # 2. Google Sheets Credential Audit
-    creds_found = False
-    for cred_candidate in [
-        os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "firebase-service-account.json")),
-        "/app/firebase-service-account.json",
-        "firebase-service-account.json",
-    ]:
-        if cred_candidate and os.path.exists(cred_candidate) and os.path.getsize(cred_candidate) > 0:
-            creds_found = True
-            break
-
-    if creds_found:
-        logger.info("[STARTUP] Google Sheets credentials validated.")
-    else:
-        logger.warning("[STARTUP] Google Sheets credentials not detected. Service will retry when credentials exist.")
-
-    # 3. Trigger initial startup sync in background task
-    import asyncio
-    asyncio.create_task(trigger_startup_initial_sync())
-
+    # Scraping belongs to the dedicated worker, including local runs.
+    init_firebase()
     yield
     # ── Shutdown ─────────────────────────────────────────────────────────────
     app.mongodb_client.close()
@@ -144,8 +103,8 @@ async def rate_limit_middleware(request, call_next):
         and not request.url.path.startswith("/api/internal")
     ):
         internal_token = request.headers.get("X-Internal-Token")
-        internal_secret = os.getenv("INTERNAL_API_SECRET", "harvesthub_internal_secret_key_2026")
-        if internal_token and secrets.compare_digest(internal_token, internal_secret):
+        internal_secret = settings.INTERNAL_API_SECRET
+        if internal_secret and internal_token and secrets.compare_digest(internal_token, internal_secret):
             return await call_next(request)
 
         client_ip = request.client.host if request.client else "127.0.0.1"
@@ -231,3 +190,9 @@ async def serve_dashboard():
             status_code=404,
         )
     return FileResponse(DASHBOARD_PATH)
+
+
+@app.get("/market.js", include_in_schema=False)
+async def market_script():
+    return FileResponse(os.path.join(os.path.dirname(DASHBOARD_PATH), "market.js"),
+                        media_type="text/javascript")

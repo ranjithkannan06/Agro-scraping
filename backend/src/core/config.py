@@ -1,5 +1,13 @@
+from pathlib import Path
 import os
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
+from dotenv import load_dotenv
+
+ENV_FILE = Path(__file__).resolve().parents[3] / ".env"
+if os.getenv("HARVEST_COPY_ONLY") == "1":
+    ENV_FILE = None
+else:
+    load_dotenv(ENV_FILE, override=False)
 
 
 class Settings(BaseSettings):
@@ -15,9 +23,7 @@ class Settings(BaseSettings):
     # Internal service auth token (verified on /api/internal/* endpoints)
     INTERNAL_API_SECRET: str = ""
 
-    class Config:
-        env_file = ".env"
-        extra = "ignore"
+    model_config = SettingsConfigDict(env_file=ENV_FILE, extra="ignore")
 
     @property
     def effective_mongodb_url(self) -> str:

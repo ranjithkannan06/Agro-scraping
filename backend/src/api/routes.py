@@ -6,7 +6,10 @@ import logging
 import os
 import re
 import secrets
-import sys
+from datetime import timezone, timedelta
+from core.config import settings
+
+IST = timezone(timedelta(hours=5, minutes=30))
 
 logger = logging.getLogger(__name__)
 api_router = APIRouter()
@@ -15,7 +18,7 @@ api_router = APIRouter()
 # Shared secret for internal service-to-service endpoints.
 # Set INTERNAL_API_SECRET env var on both the backend and the scraper.
 # ---------------------------------------------------------------------------
-_INTERNAL_SECRET = os.getenv("INTERNAL_API_SECRET", "harvesthub_internal_secret_key_2026")
+_INTERNAL_SECRET = settings.INTERNAL_API_SECRET.strip()
 
 
 def _verify_internal_token(x_internal_token: Optional[str]) -> None:
@@ -129,6 +132,11 @@ async def get_prices(
     city: Optional[str] = Query(None, description="City/Market filter"),
     commodity: Optional[str] = Query(None, description="Commodity name filter"),
     date: Optional[str] = Query(None, description="Date filter (YYYY-MM-DD)"),
+    date_from: Optional[date_obj] = None,
+    date_to: Optional[date_obj] = None,
+    exact: bool = False,
+    variety: Optional[str] = None,
+    unit: Optional[str] = None,
     latest_fallback: bool = Query(False, description="Fallback to latest available date if date has 0 records"),
     page: int = Query(1, ge=1, description="Page number"),
     page_size: int = Query(100, ge=1, le=500, description="Records per page"),
@@ -137,57 +145,53 @@ async def get_prices(
         db = request.app.mongodb
         collection = db["market_prices"]
 
+        if date_from and date_to and date_from > date_to:
+            raise HTTPException(422, "Invalid date range")
         query = {}
-        if category:
-            query["category"] = {"$regex": f"^{re.escape(category)}$", "$options": "i"}
+        for field, value in (("commodity_name", commodity), ("category", category),
+                             ("district", district), ("market_name", city),
+                             ("variety", variety), ("unit", unit)):
+            if value is None:
+                continue
+            pattern = re.escape(value.strip())
+            if exact or field in ("category", "variety", "unit"):
+                pattern = f"^{pattern}$"
+            match = {"$regex": pattern, "$options": "i"}
+            if (field, value) in (("variety", ""), ("unit", "Kg")):
+                query.setdefault("$and", []).append({"$or": [{field: match}, {field: None}]})
+            else:
+                query[field] = match
+        if date and (date_from or date_to):
+            raise HTTPException(422, "Choose either a date or a range")
+        effective = date
         if date:
-            query["date_scraped"] = date
-        if commodity:
-            query["commodity_name"] = {"$regex": re.escape(commodity), "$options": "i"}
-        if city:
-            clean_city = re.sub(r'(?i)\s+city$', '', city.strip())
-            query["market_name"] = {"$regex": re.escape(clean_city), "$options": "i"}
-
-        if district and not city:
-            clean_dist = re.sub(r'(?i)\s+city$', '', district.strip())
-            esc_dist = re.escape(clean_dist)
-            query["$or"] = [
-                {"district": {"$regex": esc_dist, "$options": "i"}},
-                {"market_name": {"$regex": esc_dist, "$options": "i"}},
-            ]
-        elif district and city:
-            clean_dist = re.sub(r'(?i)\s+city$', '', district.strip())
-            query["district"] = {"$regex": re.escape(clean_dist), "$options": "i"}
-
-        cursor = (
-            collection.find(query, {"_id": 0})
-            .sort("date_scraped", -1)
-            .skip((page - 1) * page_size)
-            .limit(page_size)
-        )
+            try:
+                effective = date_obj.fromisoformat(date).isoformat()
+            except ValueError:
+                raise HTTPException(422, "Expected YYYY-MM-DD")
+            if latest_fallback:
+                latest = await collection.find_one(
+                    {**query, "date_scraped": {"$lte": effective}},
+                    {"date_scraped": 1}, sort=[("date_scraped", -1)])
+                if latest:
+                    effective = latest["date_scraped"]
+            query["date_scraped"] = effective
+        elif date_from or date_to:
+            bounds = {}
+            if date_from:
+                bounds["$gte"] = date_from.isoformat()
+            if date_to:
+                bounds["$lte"] = date_to.isoformat()
+            query["date_scraped"] = bounds
+        total = await collection.count_documents(query)
+        cursor = (collection.find(query, {"_id": 0})
+                  .sort([("date_scraped", -1), ("_id", 1)])
+                  .skip((page - 1) * page_size).limit(page_size))
         results = await cursor.to_list(length=page_size)
-
-        if not results and date and latest_fallback:
-            query.pop("date_scraped", None)
-            cursor = (
-                collection.find(query, {"_id": 0})
-                .sort("date_scraped", -1)
-                .skip((page - 1) * page_size)
-                .limit(page_size)
-            )
-            results = await cursor.to_list(length=page_size)
-
-        # If no results found, return empty data array with 200 OK (standard REST pattern)
-        if results is None:
-            results = []
-
-
         return {
-            "status": "success",
-            "page": page,
-            "page_size": page_size,
-            "count": len(results),
-            "data": results,
+            "status": "success", "page": page, "page_size": page_size,
+            "count": len(results), "total": total, "has_more": page * page_size < total,
+            "effective_date": effective if total else None, "data": results,
         }
     except HTTPException:
         raise
@@ -207,44 +211,56 @@ _latest_cache: dict = {"data": None, "expires_at": 0.0}
 _LATEST_CACHE_TTL_SECONDS = 60  # 60 seconds (1 minute)
 
 
+def latest_page(records, cached, page, page_size):
+    start = (page - 1) * page_size
+    data = records[start:start + page_size]
+    return {"status": "success", "cached": cached, "data": data, "page": page,
+            "count": len(data), "total": len(records), "page_size": page_size,
+            "has_more": start + len(data) < len(records)}
+
+
 @api_router.get("/prices/latest", summary="Latest price per commodity per market")
-async def get_latest_prices(request: Request, refresh: bool = False):
+async def get_latest_prices(request: Request, refresh: bool = False, page: int = Query(1, ge=1),
+                            page_size: int = Query(500, ge=1, le=500)):
     """
-    Returns the most recent price record for every (commodity, market) pair.
+    Returns paginated latest quotes by commodity, market, district, variety and unit.
     Result is cached for 60 seconds or invalidated on force refresh / new data.
     """
     import time
     now = time.monotonic()
     if not refresh and _latest_cache["data"] is not None and now < _latest_cache["expires_at"]:
-        return {"status": "success", "cached": True, "data": _latest_cache["data"]}
+        return latest_page(_latest_cache["data"], True, page, page_size)
 
     try:
         db = request.app.mongodb
         collection = db["market_prices"]
 
         pipeline = [
-            {"$sort": {"date_scraped": -1}},
+            {"$sort": {"date_scraped": -1, "_id": 1}},
             {
                 "$group": {
                     "_id": {
                         "commodity_name": "$commodity_name",
                         "market_name": "$market_name",
+                        "district": "$district",
+                        "variety": {"$ifNull": ["$variety", ""]},
+                        "unit": {"$ifNull": ["$unit", "Kg"]},
                     },
                     "latest_record": {"$first": "$$ROOT"},
                 }
             },
             {"$replaceRoot": {"newRoot": "$latest_record"}},
+            {"$sort": {"date_scraped": -1, "_id": 1}},
             {"$project": {"_id": 0}},
-            {"$sort": {"date_scraped": -1}},
         ]
 
-        cursor = collection.aggregate(pipeline)
-        results = await cursor.to_list(length=5000)
+        cursor = collection.aggregate(pipeline, allowDiskUse=True)
+        results = await cursor.to_list(length=None)
 
         _latest_cache["data"] = results
         _latest_cache["expires_at"] = now + _LATEST_CACHE_TTL_SECONDS
 
-        return {"status": "success", "cached": False, "data": results}
+        return latest_page(results, False, page, page_size)
     except Exception as e:
         logger.error("Error in get_latest_prices: %s", e)
         raise HTTPException(
@@ -327,7 +343,7 @@ async def get_districts_stats(request: Request):
 async def get_districts_today(request: Request, date: Optional[str] = None):
     """Returns unique districts updated on a specific date (defaults to today)."""
     if not date:
-        date = date_obj.today().isoformat()
+        date = datetime.now(IST).date().isoformat()
 
     try:
         db = request.app.mongodb
@@ -338,16 +354,6 @@ async def get_districts_today(request: Request, date: Optional[str] = None):
             {"date_scraped": date, "$or": [{"district": None}, {"district": ""}]},
         )
         combined = sorted({d for d in districts if d} | {m for m in markets if m})
-        if not combined:
-            latest_doc = await collection.find_one({}, sort=[("date_scraped", -1)])
-            if latest_doc and "date_scraped" in latest_doc:
-                date = latest_doc["date_scraped"]
-                districts = await collection.distinct("district", {"date_scraped": date})
-                markets = await collection.distinct(
-                    "market_name",
-                    {"date_scraped": date, "$or": [{"district": None}, {"district": ""}]},
-                )
-                combined = sorted({d for d in districts if d} | {m for m in markets if m})
         return {"status": "success", "date": date, "count": len(combined), "data": combined}
 
     except Exception as e:
@@ -368,16 +374,13 @@ async def get_markets(request: Request, district: Optional[str] = None):
             clean_d = _clean_district(district)
             d_base = re.sub(r'(?i)\s+city$', '', clean_d.strip())
             esc_base = re.escape(d_base)
-            query = {
-                "$or": [
-                    {"district": {"$regex": esc_base, "$options": "i"}},
-                    {"market_name": {"$regex": esc_base, "$options": "i"}}
-                ]
-            }
+            query = {"$or": [
+                {"district": {"$regex": f"^{esc_base}(?: city)?$", "$options": "i"}},
+                {"district": {"$in": [None, ""]},
+                 "market_name": {"$regex": f"^{esc_base}(?: city)?$", "$options": "i"}}
+            ]}
             markets = await collection.distinct("market_name", query)
-            markets = sorted({_clean_market(m) for m in markets if m})
-            if markets:
-                return {"status": "success", "data": markets}
+            return {"status": "success", "data": sorted({_clean_market(m) for m in markets if m})}
 
         markets = await collection.distinct("market_name")
         markets = sorted({_clean_market(m) for m in markets if m})
@@ -391,6 +394,12 @@ async def get_markets(request: Request, district: Optional[str] = None):
 # ---------------------------------------------------------------------------
 # Categories
 # ---------------------------------------------------------------------------
+
+@api_router.get("/commodities")
+async def get_commodities(request: Request):
+    names = await request.app.mongodb["market_prices"].distinct("commodity_name")
+    return {"status": "success", "data": sorted(name for name in names if name)}
+
 
 @api_router.get("/categories", summary="List all commodity categories")
 async def get_categories(request: Request):
@@ -414,7 +423,7 @@ async def get_scraper_status(request: Request):
     try:
         db = request.app.mongodb
         collection = db["market_prices"]
-        today = date_obj.today().isoformat()
+        today = datetime.now(IST).date().isoformat()
 
         districts_today = await collection.distinct("district", {"date_scraped": today})
         total_today = await collection.count_documents({"date_scraped": today})
@@ -470,7 +479,7 @@ async def get_cities(request: Request, district: Optional[str] = None):
 
 
 
-@api_router.post("/sync/trigger", summary="Trigger authenticated ETL scraping & synchronization")
+@api_router.post("/sync/trigger", status_code=202, summary="Trigger authenticated ETL scraping & synchronization")
 async def trigger_sync(request: Request):
     """
     Authenticated endpoint to trigger the ETL scraper & Google Sheets sync.
@@ -496,12 +505,11 @@ async def trigger_sync(request: Request):
         )
 
     try:
-        root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
-        sys.path.insert(0, root_dir)
-        sys.path.insert(0, os.path.join(root_dir, "scraper", "src"))
-        from scraper.src.main import run_pipeline
-        summary = await run_pipeline(force=False)
-        return {"status": "success", "summary": summary}
+        # A single durable pending request coalesces repeated clicks.
+        await request.app.mongodb["scraper_requests"].update_one(
+            {"_id": "manual"}, {"$set": {"requested_at": datetime.now(timezone.utc)}},
+            upsert=True)
+        return {"status": "queued"}
     except Exception as e:
         logger.error("Authenticated sync trigger failed: %s", e)
         raise HTTPException(
@@ -540,7 +548,7 @@ async def detailed_health_status(request: Request, x_internal_token: Optional[st
         health_info["status"] = "degraded"
 
     # 2. Google Sheets Credential Check
-    creds_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "firebase-service-account.json"))
+    from core.firebase import SERVICE_ACCOUNT_PATH as creds_path
     health_info["google_sheets_credentials"] = os.path.exists(creds_path) and os.path.getsize(creds_path) > 0
 
     # 3. Scraper PID Lock Check

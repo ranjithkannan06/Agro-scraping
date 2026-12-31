@@ -26,22 +26,9 @@ def get_google_sheet_data():
         return _sheets_cache["data"]
 
     try:
-        # Resolve credential path
-        cred_file = os.getenv("GOOGLE_CREDENTIALS_FILE", "firebase-service-account.json")
-        paths_to_try = [
-            os.path.abspath(cred_file) if os.path.isabs(cred_file) else None,
-            os.path.abspath(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(__file__)))), cred_file)),
-            os.path.abspath(cred_file),
-            '/app/firebase-service-account.json'
-        ]
-        
-        credentials_path = None
-        for p in paths_to_try:
-            if p and os.path.exists(p) and os.path.getsize(p) > 0:
-                credentials_path = p
-                break
-                
-        if not credentials_path:
+        from core.firebase import SERVICE_ACCOUNT_PATH
+        credentials_path = str(SERVICE_ACCOUNT_PATH)
+        if not SERVICE_ACCOUNT_PATH.is_file():
             logger.error("Could not find Google Sheets credentials file.")
             return []
 
