@@ -5,7 +5,7 @@ from typing import Iterable, Set, Tuple
 
 from models.commodity import CommodityRecord
 
-RecordKey = Tuple[str, str, str, str]
+RecordKey = Tuple[str, str, str, str, str, str]
 
 
 class PriceRepository(ABC):
