@@ -1,215 +1,155 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { View, Text, FlatList, ActivityIndicator, SafeAreaView, RefreshControl, TouchableOpacity, Platform, TextInput, Animated } from 'react-native';
-import axios from 'axios';
-import { io } from 'socket.io-client';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { View, Text, FlatList, ActivityIndicator, RefreshControl, TouchableOpacity,
+  Platform, TextInput, ScrollView, AppState } from 'react-native';
+import { useIsFocused } from '@react-navigation/native';
 import DateTimePicker from '@react-native-community/datetimepicker';
-import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
+import { Feather } from '@expo/vector-icons';
+import { api, apiUrl, wsUrl } from '../utils/api';
+import { indiaDay, matches, priceKey, readPrices, watchPrices } from '../utils/market';
 
-const API_URL = process.env.EXPO_PUBLIC_API_URL || 'http://localhost:8000/api';
-const WS_URL = process.env.EXPO_PUBLIC_WS_URL || 'ws://localhost:8000/ws/prices';
-
-export default function LivePricesScreen() {
-  const [prices, setPrices] = useState([]);
-  const [filteredPrices, setFilteredPrices] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [date, setDate] = useState(new Date());
-  const [showPicker, setShowPicker] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-
-  const fetchPrices = async (selectedDate = date) => {
-    try {
-      const formattedDate = selectedDate.toISOString().split('T')[0];
-      const response = await axios.get(`${API_URL}/prices?category=flower&date=${formattedDate}`);
-      if (response.data.status === 'success') {
-        setPrices(response.data.data);
-        setFilteredPrices(response.data.data);
-      }
-    } catch (error) {
-      console.error("Error fetching prices:", error);
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchPrices();
-
-    const socket = new WebSocket(WS_URL);
-    
-    socket.onopen = () => {
-      console.log("WebSocket connected");
-    };
-    
-    socket.onmessage = (event) => {
-      try {
-        const data = JSON.parse(event.data);
-        if (Array.isArray(data)) {
-            setPrices(data);
-            setFilteredPrices(data); // In a real app, re-apply filter here
-        } else {
-            fetchPrices();
-        }
-      } catch (e) {
-        console.error("Error parsing websocket message", e);
-      }
-    };
-
-    return () => {
-      socket.close();
-    };
-  }, []);
-
-  useEffect(() => {
-    if (searchQuery) {
-      const lowerQuery = searchQuery.toLowerCase();
-      const filtered = prices.filter(p => 
-        (p.commodity && p.commodity.toLowerCase().includes(lowerQuery)) ||
-        (p.market && p.market.toLowerCase().includes(lowerQuery)) ||
-        (p.district && p.district.toLowerCase().includes(lowerQuery))
-      );
-      setFilteredPrices(filtered);
-    } else {
-      setFilteredPrices(prices);
-    }
-  }, [searchQuery, prices]);
-
-  const onRefresh = () => {
-    setRefreshing(true);
-    fetchPrices();
-  };
-
-  const onDateChange = (event, selectedDate) => {
-    const currentDate = selectedDate || date;
-    setShowPicker(Platform.OS === 'ios');
-    setDate(currentDate);
-    if (event.type === 'set' || Platform.OS === 'ios') {
-        setLoading(true);
-        fetchPrices(currentDate);
-    }
-  };
-
-  const AnimatedListItem = ({ item, index }) => {
-    const animValue = useRef(new Animated.Value(0)).current;
-    const hasAnimated = useRef(false);
-
-    useEffect(() => {
-      if (!hasAnimated.current) {
-        Animated.timing(animValue, {
-          toValue: 1,
-          duration: 400,
-          delay: Math.min(index * 50, 500),
-          useNativeDriver: true,
-        }).start(() => {
-          hasAnimated.current = true;
-        });
-      }
-    }, [index]); // Re-run animation if item index somehow changes, though key ensures stability
-
-    const animStyle = {
-      opacity: animValue,
-      transform: [{
-        translateY: animValue.interpolate({
-          inputRange: [0, 1],
-          outputRange: [30, 0]
-        })
-      }]
-    };
-
-    return (
-      <Animated.View style={animStyle} className="bg-white p-4 mb-3 rounded-2xl shadow-sm border border-gray-100 flex-row justify-between items-center">
-        <View className="flex-row items-center flex-1">
-          <View className="bg-green-100 p-3 rounded-full mr-3">
-            <MaterialCommunityIcons name="flower" size={24} color="#16a34a" />
-          </View>
-          <View className="flex-1">
-            <Text className="text-lg font-bold text-dark">{item.commodity}</Text>
-            <Text className="text-sm text-gray-500">{item.market || item.city} • {item.district}</Text>
-            <Text className="text-xs text-gray-400 mt-1">Updated: {item.date}</Text>
-          </View>
-        </View>
-        <View className="items-end pl-2">
-          <Text className="text-xl font-extrabold text-primary">₹{item.price}</Text>
-          <Text className="text-xs text-gray-500">per {item.unit || 'Kg'}</Text>
-        </View>
-      </Animated.View>
-    );
-  };
-
-  const renderItem = ({ item, index }) => <AnimatedListItem item={item} index={index} />;
-
+function PriceRow({ item }) {
   return (
-    <SafeAreaView className="flex-1 bg-light">
-      <View className="p-4 bg-white shadow-sm z-10">
-         <View className="flex-row justify-between items-center mb-4">
-            <Text className="text-2xl font-bold text-dark">Market Prices</Text>
-            <TouchableOpacity 
-                onPress={() => setShowPicker(true)}
-                className="bg-primary/10 px-4 py-2 rounded-full flex-row items-center"
-            >
-                <Feather name="calendar" size={16} color="#16a34a" />
-                <Text className="text-primary font-bold text-sm ml-2">
-                    {date.toISOString().split('T')[0]}
-                </Text>
-            </TouchableOpacity>
-         </View>
-         
-         <View className="flex-row items-center bg-gray-100 rounded-xl px-4 py-3">
-            <Feather name="search" size={20} color="gray" />
-            <TextInput 
-              placeholder="Search by commodity, market..."
-              className="flex-1 ml-3 text-base text-dark"
-              value={searchQuery}
-              onChangeText={setSearchQuery}
-              placeholderTextColor="gray"
-            />
-            {searchQuery.length > 0 && (
-              <TouchableOpacity onPress={() => setSearchQuery('')}>
-                <Feather name="x-circle" size={20} color="gray" />
-              </TouchableOpacity>
-            )}
-         </View>
+    <View className="bg-white p-4 mb-3 rounded-2xl border border-gray-100 flex-row items-center">
+      <View className="flex-1">
+        <Text className="text-lg font-bold text-dark">{item.commodity_name}</Text>
+        {!!item.variety && <Text className="text-gray-600">{item.variety}</Text>}
+        <Text className="text-sm text-gray-600">{item.market_name} • {item.district}</Text>
+        <Text className="text-xs text-gray-500 mt-1">{item.date_scraped}</Text>
       </View>
-
-      {showPicker && (
-        <DateTimePicker
-          testID="dateTimePicker"
-          value={date}
-          mode="date"
-          is24Hour={true}
-          display="default"
-          onChange={onDateChange}
-        />
-      )}
-
-      {loading ? (
-        <View className="flex-1 justify-center items-center">
-          <ActivityIndicator size="large" color="#16a34a" />
-        </View>
-      ) : (
-        <FlatList
-          data={filteredPrices}
-          keyExtractor={(item, index) => item._id || index.toString()}
-          renderItem={renderItem}
-          initialNumToRender={10}
-          windowSize={5}
-          contentContainerStyle={{ padding: 16, paddingTop: 8 }}
-          showsVerticalScrollIndicator={false}
-          refreshControl={
-            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={["#16a34a"]} />
-          }
-          ListEmptyComponent={
-            <View className="flex-1 justify-center items-center py-20 mt-10">
-              <MaterialCommunityIcons name="emoticon-sad-outline" size={64} color="#d1d5db" />
-              <Text className="text-gray-500 text-lg mt-4 font-medium text-center">
-                {searchQuery ? "No matching prices found." : "No prices available for this date."}
-              </Text>
-            </View>
-          }
-        />
-      )}
-    </SafeAreaView>
+      <View className="items-end pl-2">
+        <Text className="text-xl font-bold text-green-700">₹{item.price}</Text>
+        <Text className="text-xs text-gray-600">per {item.unit || 'Kg'}</Text>
+      </View>
+    </View>
   );
 }
 
+export default function LivePricesScreen() {
+  const [prices, setPrices] = useState([]);
+  const [categories, setCategories] = useState([]);
+  const [category, setCategory] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState('');
+  const [date, setDate] = useState(() => indiaDay());
+  const [showPicker, setShowPicker] = useState(false);
+  const [search, setSearch] = useState('');
+  const [active, setActive] = useState(true);
+  const focused = useIsFocused();
+  const refresh = useRef(() => {});
+
+  useEffect(() => {
+    const listener = AppState.addEventListener('change', state => setActive(state === 'active'));
+    return () => listener.remove();
+  }, []);
+
+  useEffect(() => {
+    if (!active || !focused) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let running = false;
+    let queued = false;
+    async function load() {
+      if (signal.aborted) return;
+      if (running) {
+        queued = true;
+        return;
+      }
+      running = true;
+      setRefreshing(true);
+      try {
+        const rows = await readPrices(async page => {
+          const params = { ...page, date, category: category || undefined };
+          return (await api.get('/prices', { params, signal })).data;
+        });
+        if (!signal.aborted) {
+          setPrices(rows);
+          setError('');
+        }
+      } catch {
+        if (!signal.aborted) {
+          setError(apiUrl ? 'Could not refresh prices. Tap to retry.' : 'Set EXPO_PUBLIC_API_URL to connect.');
+        }
+      } finally {
+        running = false;
+        if (!signal.aborted) {
+          setLoading(false);
+          setRefreshing(false);
+          if (queued) {
+            queued = false;
+            load();
+          }
+        }
+      }
+    }
+    const loadCategories = async () => {
+      try {
+        const { data } = await api.get('/categories', { signal });
+        if (!signal.aborted && data.status === 'success') setCategories(data.data);
+      } catch {
+        // Keep all prices searchable when only the category list is unavailable.
+      }
+    };
+    refresh.current = () => { loadCategories(); load(); };
+    setPrices([]);
+    setLoading(true);
+    setError('');
+    refresh.current();
+    return () => controller.abort();
+  }, [active, focused, category, date]);
+
+  useEffect(() => {
+    if (active && focused && wsUrl) return watchPrices(wsUrl, () => refresh.current());
+  }, [active, focused]);
+
+  const filtered = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    return term ? prices.filter(row => matches(row, term)) : prices;
+  }, [prices, search]);
+
+  return (
+    <View className="flex-1 bg-light">
+      <View className="p-4 bg-white">
+        <View className="flex-row justify-between items-center mb-3">
+          <Text className="text-lg font-bold text-dark">Market prices</Text>
+          <TouchableOpacity accessibilityRole="button" onPress={() => setShowPicker(!showPicker)}
+              className="bg-green-50 px-3 py-3 rounded-full flex-row items-center">
+            <Feather name="calendar" size={16} color="#15803d" />
+            <Text className="text-green-700 font-bold ml-2">{date} IST</Text>
+          </TouchableOpacity>
+        </View>
+        <TextInput placeholder="Search commodity, market or district" value={search}
+          onChangeText={setSearch} clearButtonMode="while-editing"
+          className="bg-gray-100 rounded-xl px-4 py-3 text-base text-dark" />
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} className="mt-3">
+          {['', ...categories].map(name => (
+            <TouchableOpacity key={name} accessibilityRole="button"
+              accessibilityState={{ selected: name === category }} onPress={() => setCategory(name)}
+              className={name === category ? 'bg-green-700 rounded-full px-4 py-3 mr-2' : 'bg-gray-100 rounded-full px-4 py-3 mr-2'}>
+              <Text className={name === category ? 'text-white font-bold' : 'text-dark'}>{name || 'All'}</Text>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+      </View>
+      {showPicker && <DateTimePicker value={new Date(date + 'T12:00:00+05:30')}
+        timeZoneName="Asia/Kolkata" mode="date" maximumDate={new Date(indiaDay() + 'T23:59:59+05:30')}
+        display={Platform.OS === 'ios' ? 'inline' : 'default'}
+        onChange={(event, value) => {
+          setShowPicker(false);
+          if (event.type === 'set' && value) setDate(indiaDay(value.getTime()));
+        }} />}
+      {!!error && <TouchableOpacity onPress={() => refresh.current()}>
+        <Text className="p-4 text-red-700">{error}</Text>
+      </TouchableOpacity>}
+      {loading ? <ActivityIndicator className="mt-10" size="large" color="#16a34a" /> :
+        <FlatList data={filtered} keyExtractor={priceKey} renderItem={PriceRow}
+          contentContainerStyle={{ padding: 16 }}
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => refresh.current()} />}
+          ListEmptyComponent={error ? null :
+            <Text className="text-gray-600 mt-8 text-center">
+              {search ? 'No matching prices.' : 'No prices for this selection. Try another date or category.'}
+            </Text>}
+        />}
+    </View>
+  );
+}
